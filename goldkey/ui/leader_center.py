@@ -1,0 +1,205 @@
+"""주도센터 화면 조각: 시장 요약 띠, 테마 카드, 소속 종목 표, 뉴스·공시 칸(spec.md 4장)."""
+
+from __future__ import annotations
+
+from datetime import date
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QScrollArea,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from goldkey.app.state import Snapshot
+from goldkey.logic.themes import Member, ThemeCard
+from goldkey.ui.widgets import LEAD, MUTED, color_for, eok, pct, won
+
+UNTHEMED_KEY = "__unthemed__"
+
+
+def badge_html(text: str, color: str, tip: str = "") -> str:
+    return (f'<span style="background:{color};color:white;border-radius:3px;padding:0 3px;" '
+            f'title="{tip}">&nbsp;{text}&nbsp;</span>')
+
+
+def member_badges(m: Member, snap: Snapshot, show_three_beat: bool) -> list[tuple[str, str]]:
+    """(배지, 설명). 3박자는 7단계 전까지 숨김."""
+    out = []
+    kd = snap.kki.get(m.quote.code)
+    if kd:
+        out.append(("끼", f"끼: {kd:%Y-%m-%d} 거래대금 1,000억 이상 +10% 이상"))
+    g = snap.gaps.get(m.quote.code)
+    if g and g.watching:
+        out.append(("갭", f"갭 관찰: 시가 {g.rate:+.1f}% 출발, 장 시작 후 1시간"))
+    # 3박자 배지(show_three_beat)는 7단계에서 3박자 결과가 생기면 붙인다. 그 전에는 항상 숨김.
+    return out
+
+
+class MarketStrip(QFrame):
+    """코스피·코스닥 지수와 투자자별 순매수."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 4, 8, 4)
+        self.labels = {k: QLabel("-") for k in ("001", "101", "KOSPI", "KOSDAQ")}
+        for k in ("001", "101"):
+            lay.addWidget(self.labels[k])
+        lay.addStretch(1)
+        for k in ("KOSPI", "KOSDAQ"):
+            self.labels[k].setTextFormat(Qt.TextFormat.RichText)
+            lay.addWidget(self.labels[k])
+
+    def update_from(self, snap: Snapshot) -> None:
+        for iv in snap.indices:
+            v = "-" if iv.value is None else f"{iv.value:,.2f}"
+            self.labels[iv.code].setText(
+                f'<b>{iv.name}</b> {v} <span style="color:{color_for(iv.change_rate)}">{pct(iv.change_rate)}</span>')
+        for f in snap.flows:
+            parts = []
+            for name, v in (("외국인", f.foreign_krw), ("기관", f.inst_krw), ("개인", f.indiv_krw)):
+                c = color_for(v / 1e8 if v else 0)
+                parts.append(f'{name} <span style="color:{c}">{eok(v, signed=True)}</span>')
+            label = "코스피" if f.market == "KOSPI" else "코스닥"
+            self.labels[f.market].setText(f"<b>{label} 순매수</b> " + " ".join(parts) + "&nbsp;&nbsp;")
+
+
+class CardWidget(QFrame):
+    clicked = Signal(str)
+
+    def __init__(self, key: str) -> None:
+        super().__init__()
+        self.key = key
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 6)
+        self.title = QLabel()
+        self.title.setTextFormat(Qt.TextFormat.RichText)
+        self.body = QLabel()
+        self.body.setTextFormat(Qt.TextFormat.RichText)
+        lay.addWidget(self.title)
+        lay.addWidget(self.body)
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        self.clicked.emit(self.key)
+
+    def show_card(self, card: ThemeCard | None, members: tuple[Member, ...], snap: Snapshot,
+                  selected: bool, show_three_beat: bool) -> None:
+        lead = card.is_leading if card else False
+        name = card.name if card else "테마 없음(+4% 이상)"
+        tag = badge_html("주도", LEAD) + " " if lead else ""
+        value = sum(m.quote.value_krw or 0 for m in members)
+        self.title.setText(f"{tag}<b style='font-size:14px'>{name}</b>")
+        if members:
+            ld = members[0]
+            bds = " ".join(badge_html(b, "#ef6c00" if b == "끼" else "#6a1b9a", tip)
+                           for b, tip in member_badges(ld, snap, show_three_beat))
+            up = f" · +5%↑ {card.up_strong}" if card else ""
+            self.body.setText(
+                f"{len(members)}종목 · 합산 {eok(value)}{up}<br>대장 <b>{ld.quote.name}</b> "
+                f"<span style='color:{color_for(ld.quote.change_rate)}'>{pct(ld.quote.change_rate)}</span> {bds}")
+        border = "3px solid #1976d2" if selected else ("2px solid " + LEAD if lead else "1px solid #bbb")
+        self.setStyleSheet(f"CardWidget {{ border:{border}; border-radius:6px; background:white; }}")
+
+
+class CardsPanel(QScrollArea):
+    selected = Signal(str)
+
+    def __init__(self, columns: int = 3) -> None:
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.columns = columns
+        self.inner = QWidget()
+        self.grid = QGridLayout(self.inner)
+        self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.setWidget(self.inner)
+        self.cards: dict[str, CardWidget] = {}
+        self.current: str | None = None
+
+    def update_from(self, snap: Snapshot, show_three_beat: bool) -> None:
+        entries: list[tuple[str, ThemeCard | None, tuple[Member, ...]]] = [
+            (c.key, c, c.members) for c in snap.board.cards]
+        if snap.board.unthemed:
+            entries.append((UNTHEMED_KEY, None, snap.board.unthemed))
+        keys = [k for k, *_ in entries]
+        for k in list(self.cards):
+            if k not in keys:
+                w = self.cards.pop(k)
+                self.grid.removeWidget(w)
+                w.deleteLater()
+        for i, (k, card, members) in enumerate(entries):
+            w = self.cards.get(k)
+            if w is None:
+                w = CardWidget(k)
+                w.clicked.connect(self._on_click)
+                self.cards[k] = w
+            self.grid.addWidget(w, i // self.columns, i % self.columns)
+            w.show_card(card, members, snap, k == self.current, show_three_beat)
+        if self.current not in keys:
+            self.current = keys[0] if keys else None
+
+    def _on_click(self, key: str) -> None:
+        self.current = key
+        self.selected.emit(key)
+
+
+COLUMNS = ["순위", "종목", "현재가", "등락률", "거래대금", "배지", "테마"]
+
+
+class MemberTable(QTableWidget):
+    def __init__(self) -> None:
+        super().__init__(0, len(COLUMNS))
+        self.setHorizontalHeaderLabels(COLUMNS)
+        self.verticalHeader().setVisible(False)
+        self.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.horizontalHeader().setStretchLastSection(True)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.codes: list[str] = []
+
+    def update_from(self, members: tuple[Member, ...], snap: Snapshot, show_three_beat: bool) -> None:
+        self.setRowCount(len(members))
+        self.codes = [m.quote.code for m in members]
+        for r, m in enumerate(members):
+            q = m.quote
+            g = snap.gaps.get(q.code)
+            badges = [b for b, _ in member_badges(m, snap, show_three_beat)]
+            if g and not g.watching:
+                badges.append(f"갭 {g.rate:+.1f}% 출발")
+            themes = [snap.theme_names.get(k, k.removeprefix("my:")) for k in m.theme_keys]
+            theme_txt = ", ".join(themes) + (" (내 사전)" if m.by_my_dict else "")
+            vals = [str(m.rank), f"{q.name} {q.code}", won(q.price), pct(q.change_rate), eok(q.value_krw),
+                    " ".join(badges), theme_txt]
+            for c, v in enumerate(vals):
+                it = QTableWidgetItem(v)
+                if c in (0, 2, 3, 4):
+                    it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                if c == 3:
+                    it.setForeground(QColor(color_for(q.change_rate)))
+                if c == 5 and g and not g.watching and len(badges) == 1:
+                    it.setForeground(QColor(MUTED))
+                self.setItem(r, c, it)
+
+
+class NewsPanel(QLabel):
+    def __init__(self) -> None:
+        super().__init__("뉴스·공시: 5단계 후 표시")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet(f"color:{MUTED}; border:1px dashed #bbb; padding:12px;")
+        self.setMinimumHeight(80)
+
+
+def closed_day_text(d: date) -> str:
+    return f"마지막 거래일 {d.month}/{d.day} 기준"

@@ -77,6 +77,8 @@ class ChartStats:
     brk_is_ath: bool | None = None
     brk_last_dt: date | None = None
     brk_count: int | None = None
+    kki: bool | None = None
+    kki_dt: date | None = None
 
     def recent_break(self) -> RecentBreak | None:
         """저장된 값으로 highs.RecentBreak를 다시 만든다(장중 판정용). 돌파가 없으면 None."""
@@ -236,14 +238,14 @@ class Store:
             """INSERT OR REPLACE INTO chart_stats (code, calc_dt, prev_close, m2, m2_dt, m2_days, near_price,
                    ath, ath_dt, gc_sum_short, gc_sum_long, gc_price, gc_prev_below, gc_recent_dt, vol_avg20,
                    hist_days, brk_dt, brk_close, brk_peak, brk_peak_dt, brk_hold_price, brk_n_years, brk_is_ath,
-                   brk_last_dt, brk_count, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   brk_last_dt, brk_count, kki, kki_dt, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (s.code, s.calc_dt.isoformat(), s.prev_close, s.m2, iso(s.m2_dt), s.m2_days, s.near_price,
              s.ath, iso(s.ath_dt), s.gc_sum_short, s.gc_sum_long, s.gc_price,
              None if s.gc_prev_below is None else int(s.gc_prev_below), iso(s.gc_recent_dt), s.vol_avg20,
              s.hist_days, iso(s.brk_dt), s.brk_close, s.brk_peak, iso(s.brk_peak_dt), s.brk_hold_price,
              s.brk_n_years, None if s.brk_is_ath is None else int(s.brk_is_ath), iso(s.brk_last_dt),
-             s.brk_count, now_iso()),
+             s.brk_count, None if s.kki is None else int(s.kki), iso(s.kki_dt), now_iso()),
         )
 
     def chart_stats(self, code: str) -> ChartStats | None:
@@ -260,7 +262,60 @@ class Store:
                           brk_peak=r["brk_peak"], brk_peak_dt=_d(r["brk_peak_dt"]),
                           brk_hold_price=r["brk_hold_price"], brk_n_years=r["brk_n_years"],
                           brk_is_ath=None if r["brk_is_ath"] is None else bool(r["brk_is_ath"]),
-                          brk_last_dt=_d(r["brk_last_dt"]), brk_count=r["brk_count"])
+                          brk_last_dt=_d(r["brk_last_dt"]), brk_count=r["brk_count"],
+                          kki=None if r["kki"] is None else bool(r["kki"]), kki_dt=_d(r["kki_dt"]))
+
+    # ------------------------------------------------------------ 테마 캐시
+    def replace_themes(self, themes: list[tuple[str, str, int | None]],
+                       members: dict[str, list[tuple[str, str]]], updated: date) -> None:
+        """themes: (theme_cd, 이름, 종목 수). members: theme_cd → [(code, name)]. 한 트랜잭션으로 통째로 바꾼다."""
+        d = updated.isoformat()
+        with self.transaction() as c:
+            c.execute("DELETE FROM theme_members")
+            c.execute("DELETE FROM themes")
+            c.executemany("INSERT INTO themes (theme_cd, name, stock_cnt, updated_dt) VALUES (?, ?, ?, ?)",
+                          [(cd, nm, cnt, d) for cd, nm, cnt in themes])
+            c.executemany("INSERT OR IGNORE INTO theme_members (theme_cd, code, name, updated_dt) VALUES (?, ?, ?, ?)",
+                          [(cd, code, nm, d) for cd, rows in members.items() for code, nm in rows])
+
+    def themes_updated(self) -> date | None:
+        r = self.conn.execute("SELECT MIN(updated_dt) AS d, COUNT(*) AS n FROM themes").fetchone()
+        return _d(r["d"]) if r["n"] else None
+
+    def theme_names(self) -> dict[str, str]:
+        return {r["theme_cd"]: r["name"] for r in self.conn.execute("SELECT theme_cd, name FROM themes")}
+
+    def stock_themes(self) -> dict[str, list[str]]:
+        """종목코드 → 키움 테마코드 목록."""
+        out: dict[str, list[str]] = {}
+        for r in self.conn.execute("SELECT code, theme_cd FROM theme_members ORDER BY code, theme_cd"):
+            out.setdefault(r["code"], []).append(r["theme_cd"])
+        return out
+
+    # ------------------------------------------------------------ 내 테마 사전
+    def add_my_theme(self, code: str, theme_name: str, action: str, memo: str = "") -> None:
+        if action not in ("assign", "exclude"):
+            raise ValueError("action은 assign 또는 exclude")
+        with self.transaction() as c:
+            c.execute("""INSERT INTO my_theme_dict (code, theme_name, action, memo, updated_at) VALUES (?, ?, ?, ?, ?)
+                         ON CONFLICT(code, theme_name, action) DO UPDATE SET memo = excluded.memo,
+                         updated_at = excluded.updated_at""", (code, theme_name.strip(), action, memo, now_iso()))
+
+    def delete_my_theme(self, row_id: int) -> None:
+        with self.transaction() as c:
+            c.execute("DELETE FROM my_theme_dict WHERE id = ?", (row_id,))
+
+    def my_themes(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT id, code, theme_name, action, memo, updated_at FROM my_theme_dict ORDER BY code, id")]
+
+    def kki_map(self) -> dict[str, date]:
+        """끼가 있는 종목 → 가장 최근 끼 날짜."""
+        return {r["code"]: date.fromisoformat(r["kki_dt"]) for r in self.conn.execute(
+            "SELECT code, kki_dt FROM chart_stats WHERE kki = 1 AND kki_dt IS NOT NULL")}
+
+    def stock_kinds(self) -> dict[str, str]:
+        return {r["code"]: r["kind"] for r in self.conn.execute("SELECT code, kind FROM stocks")}
 
     # ------------------------------------------------------------ 백필 진행
     def backfill_done_codes(self) -> set[str]:

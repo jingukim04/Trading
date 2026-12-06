@@ -5,14 +5,14 @@ from __future__ import annotations
 import time
 from collections.abc import Iterable
 
-from goldkey.config import Config, ThreeBeatConfig
+from goldkey.config import Config, LeaderConfig, ThreeBeatConfig
 from goldkey.db.store import ChartStats, Store
-from goldkey.logic import golden_cross, highs, volume
+from goldkey.logic import badges, golden_cross, highs, volume
 from goldkey.logic.bars import Bar, sort_asc
 
 
-def compute(code: str, daily: list[Bar], monthly: list[Bar],
-            cfg: ThreeBeatConfig) -> tuple[ChartStats | None, list[highs.LadderStep]]:
+def compute(code: str, daily: list[Bar], monthly: list[Bar], cfg: ThreeBeatConfig,
+            leader: LeaderConfig | None = None) -> tuple[ChartStats | None, list[highs.LadderStep]]:
     """daily는 완성된 일봉만(오늘 장중 봉 제외). 다음 거래일 장중 판정에 쓸 값을 만든다.
 
     최근 돌파는 마지막 완성 봉을 포함한 (recent_break_days − 1)개 봉에서 찾는다.
@@ -27,6 +27,8 @@ def compute(code: str, daily: list[Bar], monthly: list[Bar],
     ath = highs.all_time_high(ladder)
     prep = golden_cross.prepare(d, cfg.gc_short, cfg.gc_long, cfg.gc_within)
     avg = volume.avg_volume(d, cfg.vol_avg_days)
+    ld = leader or LeaderConfig()
+    kki_dt = badges.kki_date(d, days=ld.kki_days, value_min_krw=ld.kki_value_krw, chg_min=ld.kki_chg)
     rb = highs.summarize_breaks(highs.find_breaks(d, monthly, cfg.m2_days, cfg.recent_break_days - 1))
 
     stats = ChartStats(
@@ -55,6 +57,8 @@ def compute(code: str, daily: list[Bar], monthly: list[Bar],
         brk_is_ath=rb.best_is_ath if rb else None,
         brk_last_dt=rb.last_dt if rb else None,
         brk_count=rb.count if rb else None,
+        kki=kki_dt is not None,
+        kki_dt=kki_dt,
     )
     return stats, ladder
 
@@ -70,7 +74,7 @@ def recompute_all(store: Store, cfg: Config, codes: Iterable[str] | None = None,
         if not daily:
             skipped += 1
             continue
-        stats, ladder = compute(code, daily, store.monthly(code), cfg.three_beat)
+        stats, ladder = compute(code, daily, store.monthly(code), cfg.three_beat, cfg.leader)
         with store.transaction() as conn:
             store.replace_ladder(code, ladder, conn)
             if stats is not None:

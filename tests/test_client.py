@@ -179,3 +179,77 @@ async def test_retry_settings_come_from_config(server, fake_time):
 
 def test_token_fixture_shape():
     assert set(load_fixture("au10001")) >= {"token", "expires_dt"}
+
+
+# ---------------------------------------------------------------- 인증 오류 → 토큰 새로 받고 한 번 다시
+import asyncio  # noqa: E402
+
+from goldkey.kiwoom.errors import KiwoomAuthError, embedded_code  # noqa: E402
+
+OK = {"return_code": 0, "return_msg": "정상"}
+
+
+def _tokens(server):
+    return [r for r in server.requests if r["api_id"] == "au10001"]
+
+
+@pytest.mark.parametrize("bad", [
+    ({"return_code": 8005, "return_msg": "Token이 유효하지 않습니다"}, 200),
+    ({"return_code": 3, "return_msg": "인증에 실패했습니다[8005:Token이 유효하지 않습니다]"}, 200),
+    ({"return_code": 8031, "return_msg": "토큰 만료"}, 200),
+    ({"return_code": 1, "return_msg": "unauthorized"}, 401),
+])
+async def test_auth_error_refreshes_token_and_retries_once(client, server, bad):
+    body, status = bad
+    server.add("ka10001", body, status=status)
+    server.add("ka10001", OK)
+    pages = await client.call("ka10001", {"stk_cd": "005930"})
+    assert pages[0]["return_code"] == 0
+    assert len(_tokens(server)) == 2                       # 처음 1 + 다시 1
+    assert len(server.calls("ka10001")) == 2
+
+
+async def test_auth_error_twice_raises(client, server):
+    for _ in range(2):
+        server.add("ka10001", {"return_code": 8005, "return_msg": "Token이 유효하지 않습니다"})
+    with pytest.raises(KiwoomAuthError):
+        await client.call("ka10001", {"stk_cd": "005930"})
+    assert len(server.calls("ka10001")) == 2
+
+
+async def test_concurrent_auth_errors_refresh_only_once(server, fake_time):
+    """다른 프로그램이 토큰을 새로 받아 우리 토큰이 무효가 된 상황: 옛 토큰이면 8005, 새 토큰이면 정상."""
+    import httpx
+
+    from tests.conftest import load_fixture
+    tok = load_fixture("au10001")
+    issued = []
+
+    def handler(request):
+        if request.url.path == "/oauth2/token":
+            issued.append(1)
+            return httpx.Response(200, json={**tok, "token": f"TOKEN-{len(issued)}"})
+        if request.headers["authorization"].endswith("TOKEN-1"):
+            return httpx.Response(200, json={"return_code": 8005, "return_msg": "x"})
+        return httpx.Response(200, json=OK)
+
+    server.handler = handler
+    c = make_client(server, fake_time)
+    await c.access_token()
+    res = await asyncio.gather(c.call("ka10001", {"stk_cd": "1"}), c.call("ka10001", {"stk_cd": "2"}))
+    assert all(r[0]["return_code"] == 0 for r in res)
+    assert len(issued) == 2                                 # 처음 1 + 재발급 1(두 호출이 함께 씀)
+    await c.aclose()
+
+
+async def test_other_errors_do_not_refresh(client, server):
+    server.add("ka10001", {"return_code": 2, "return_msg": "입력값 오류"})
+    with pytest.raises(Exception) as ei:
+        await client.call("ka10001", {"stk_cd": "005930"})
+    assert not isinstance(ei.value, KiwoomAuthError) and len(_tokens(server)) == 1
+
+
+def test_embedded_code_formats():
+    assert embedded_code("인증 실패[8005:Token이 유효하지 않습니다]") == 8005
+    assert embedded_code("login failed CODE=8031") == 8031
+    assert embedded_code("정상") is None

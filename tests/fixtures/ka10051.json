@@ -1,0 +1,40 @@
+{
+ "inds_netprps": [
+  {
+   "inds_cd": "001",
+   "inds_nm": "종합(KOSPI)",
+   "cur_prc": "-524155",
+   "pre_smbol": "5",
+   "pred_pre": "-27672",
+   "flu_rt": "-501",
+   "trde_qty": "261714",
+   "sc_netprps": "+7954",
+   "insrnc_netprps": "-388",
+   "invtrt_netprps": "-3620",
+   "bank_netprps": "+26",
+   "jnsinkm_netprps": "+79",
+   "endw_netprps": "+2570",
+   "etc_corp_netprps": "+9515",
+   "ind_netprps": "-5069",
+   "frgnr_netprps": "-9812",
+   "native_trmt_frgnr_netprps": "-292",
+   "natn_netprps": "+0",
+   "samo_fund_netprps": "-964",
+   "orgn_netprps": "+5656"
+  },
+  {
+   "inds_cd": "002",
+   "inds_nm": "대형주",
+   "cur_prc": "-565741",
+   "pre_smbol": "5",
+   "pred_pre": "-31155",
+   "flu_rt": "-522",
+   "trde_qty": "118113",
+   "ind_netprps": "-4322",
+   "frgnr_netprps": "-11038",
+   "orgn_netprps": "+6308"
+  }
+ ],
+ "return_code": 0,
+ "return_msg": "정상적으로 처리되었습니다"
+}

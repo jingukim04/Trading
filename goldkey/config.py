@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from datetime import time
+from datetime import date, time
 from pathlib import Path
 
 import yaml
@@ -34,6 +34,51 @@ class KiwoomConfig:
     timeout_sec: float = 10.0
     max_pages: int = 10
     watch_batch: int = 100
+    auth_error_codes: tuple[int, ...] = (8005, 8031, 8103)
+    ws_ping_timeout_sec: float = 90.0
+    ws_backoff_max_sec: float = 30.0
+
+
+@dataclass(frozen=True)
+class LeaderConfig:
+    rank_top: int = 30
+    rank_max_pages: int = 3
+    min_chg: float = 4.0
+    leading_chg: float = 5.0
+    leading_cnt: int = 3
+    min_card_members: int = 1
+    kki_value_krw: int = 100_000_000_000
+    kki_chg: float = 10.0
+    kki_days: int = 250
+    gap_min_chg: float = 2.0
+    gap_watch_min: int = 60
+    alert_cooldown_sec: int = 60
+
+
+@dataclass(frozen=True)
+class ScheduleConfig:
+    premarket_open: time = time(8, 0)
+    open: time = time(9, 0)
+    watch_until: time = time(9, 30)
+    supply_alert: time = time(9, 50)
+    close: time = time(15, 30)
+    rank_poll_sec: int = 30
+    flows_poll_min: int = 5
+    closed_poll_min: int = 5
+    ui_batch_ms: int = 200
+
+
+@dataclass(frozen=True)
+class MarketConfig:
+    holidays: frozenset = frozenset()   # set[date]
+
+
+@dataclass(frozen=True)
+class UiConfig:
+    always_on_top: bool = True
+    alerts: bool = True
+    sound: bool = True
+    show_three_beat_badge: bool = False
 
 
 @dataclass(frozen=True)
@@ -66,6 +111,10 @@ class Config:
     db_path: Path = ROOT / "data" / "market.db"
     three_beat: ThreeBeatConfig = field(default_factory=ThreeBeatConfig)
     backfill: BackfillConfig = field(default_factory=BackfillConfig)
+    leader: LeaderConfig = field(default_factory=LeaderConfig)
+    schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
+    market: MarketConfig = field(default_factory=MarketConfig)
+    ui: UiConfig = field(default_factory=UiConfig)
 
 
 @dataclass(frozen=True)
@@ -93,6 +142,9 @@ def load_config(path: Path | None = None) -> Config:
         timeout_sec=float(k.get("timeout_sec", 10)),
         max_pages=int(k.get("max_pages", 10)),
         watch_batch=int(k.get("watch_batch", 100)),
+        auth_error_codes=tuple(int(c) for c in k.get("auth_error_codes", (8005, 8031, 8103))),
+        ws_ping_timeout_sec=float(k.get("ws_ping_timeout_sec", 90)),
+        ws_backoff_max_sec=float(k.get("ws_backoff_max_sec", 30)),
     )
     if kiwoom.min_interval_sec < 0.25:
         raise ConfigError("kiwoom.min_interval_sec는 0.25초보다 작을 수 없습니다(CLAUDE.md 규칙).")
@@ -131,7 +183,27 @@ def load_config(path: Path | None = None) -> Config:
         bar_complete_after=time(int(hh), int(mm)),
         max_consecutive_errors=int(b.get("max_consecutive_errors", 5)),
     )
-    return Config(exchange=exchange, kiwoom=kiwoom, db_path=db_path, three_beat=three_beat, backfill=backfill)
+    ld = raw.get("leader") or {}
+    leader = LeaderConfig(**{f: type(getattr(LeaderConfig(), f))(ld[f]) for f in LeaderConfig.__dataclass_fields__
+                             if f in ld})
+    sc = raw.get("schedule") or {}
+    sched_kw = {}
+    for f in ScheduleConfig.__dataclass_fields__:
+        if f in sc:
+            default = getattr(ScheduleConfig(), f)
+            sched_kw[f] = _hhmm(sc[f]) if isinstance(default, time) else int(sc[f])
+    schedule = ScheduleConfig(**sched_kw)
+    mk = raw.get("market") or {}
+    market = MarketConfig(holidays=frozenset(date.fromisoformat(str(d)) for d in (mk.get("holidays") or [])))
+    u = raw.get("ui") or {}
+    ui = UiConfig(**{f: bool(u[f]) for f in UiConfig.__dataclass_fields__ if f in u})
+    return Config(exchange=exchange, kiwoom=kiwoom, db_path=db_path, three_beat=three_beat, backfill=backfill,
+                  leader=leader, schedule=schedule, market=market, ui=ui)
+
+
+def _hhmm(value: object) -> time:
+    hh, mm = str(value).split(":")
+    return time(int(hh), int(mm))
 
 
 def load_kiwoom_credentials(env_path: Path | None = None) -> KiwoomCredentials:

@@ -5,8 +5,10 @@ description = "황금키형 매매 도우미 (조회 전용)"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "httpx>=0.28",
+    "pyside6>=6.12.1",
     "python-dotenv>=1.0",
     "pyyaml>=6.0",
+    "websockets>=17.4",
 ]
 
 [dependency-groups]

@@ -14,6 +14,9 @@ kiwoom:
   timeout_sec: 10
   max_pages: 10                   # 연속조회 기본 최대 쪽 수
   watch_batch: 100                # ka10095에 한 번에 묶는 종목 수. 최대 100(101개부터 return_code 5, 2026-12-06 확인)
+  auth_error_codes: [8005, 8031, 8103]  # 토큰 무효·만료 코드(키움 공식 SDK 기준). 오면 토큰을 새로 받고 한 번 다시 호출
+  ws_ping_timeout_sec: 90         # 실시간 연결에서 이 시간 동안 아무것도 안 오면 끊긴 것으로 보고 다시 접속
+  ws_backoff_max_sec: 30          # 다시 접속 간격 최대(2·4·8…초)
 
 paths:
   db: data/market.db              # 프로젝트 폴더 기준 상대 경로
@@ -29,6 +32,43 @@ three_beat:
   vol_mult: 2.0                   # 거래량 조건: 직전 20일 평균의 2배 이상
   vol_avg_days: 20
   value_min_krw: 10000000000      # 또는 거래대금 100억 원 이상
+
+leader:                           # 주도센터(spec.md 4장)
+  rank_top: 30                    # 거래대금 상위 몇 위까지(ETF·ETN·스팩·우선주 뺀 보통주 기준)
+  rank_max_pages: 3               # 30개를 채우려 ka10032를 몇 쪽까지 받을지
+  min_chg: 4.0                    # 테마로 묶을 최소 등락률(%)
+  leading_chg: 5.0                # '주도' 판정: 이 등락률 이상 종목이
+  leading_cnt: 3                  #   이 개수 이상이면 주도
+  min_card_members: 1             # 카드로 보일 최소 종목 수
+  kki_value_krw: 100000000000     # 끼: 거래대금 1,000억 원 이상이면서
+  kki_chg: 10.0                   #   종가 +10% 이상 오른 날이
+  kki_days: 250                   #   최근 250거래일 안에 있음
+  gap_min_chg: 2.0                # 갭 관찰: 시가가 전일 종가보다 2% 이상 높게 출발
+  gap_watch_min: 60               #   장 시작 후 60분 동안 배지 표시
+  alert_cooldown_sec: 60          # 같은 알림을 다시 내지 않는 시간
+
+schedule:
+  premarket_open: "08:00"
+  open: "09:00"
+  watch_until: "09:30"            # 9:00~9:30 관망 구간
+  supply_alert: "09:50"           # 수급 확인 알림
+  close: "15:30"
+  rank_poll_sec: 30               # 순위·테마 묶음 다시 계산 주기
+  flows_poll_min: 5               # 투자자별 순매수 갱신 주기
+  closed_poll_min: 5              # 장이 닫혔을 때 다시 받는 주기
+  ui_batch_ms: 200                # 실시간 체결을 모아 화면에 반영하는 간격
+
+market:
+  holidays:                       # 휴장일(평일). 비어 있으면 평일은 모두 장이 열린다고 본다. 연초에 채운다
+    - "2026-12-25"
+    - "2026-12-31"
+    - "2027-01-01"
+
+ui:
+  always_on_top: true             # 처음 켤 때 기본값(창에서 바꾸면 data/ui_state.json에 기억)
+  alerts: true
+  sound: true
+  show_three_beat_badge: false    # 3박자 배지는 7단계 전까지 숨김
 
 backfill:
   daily_years: 3                  # 일봉 보관 기간

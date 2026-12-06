@@ -162,7 +162,7 @@ async def run_backfill(
 
         daily = complete_bars([to_bar(b) for b in d_raw], run_now, bf.bar_complete_after)
         monthly = [to_bar(b) for b in m_raw]
-        stats, ladder = indicators.compute(stock.code, daily, monthly, cfg.three_beat)
+        stats, ladder = indicators.compute(stock.code, daily, monthly, cfg.three_beat, cfg.leader)
 
         with store.transaction() as conn:
             store.replace_daily(stock.code, daily, conn)

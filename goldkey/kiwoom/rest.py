@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from collections.abc import Callable
 from typing import Any, Literal
 
 from goldkey.kiwoom.client import KiwoomClient
@@ -86,14 +87,24 @@ async def trade_value_top(
     market: Literal["000", "001", "101"] = "000",
     include_managed: bool = False,
     max_pages: int = 1,
+    enough: Callable[[list[str]], bool] | None = None,
 ) -> list[RankRow]:
-    """거래대금상위요청(ka10032). market: 000 전체, 001 코스피, 101 코스닥."""
+    """거래대금상위요청(ka10032). market: 000 전체, 001 코스피, 101 코스닥.
+
+    enough: 지금까지 받은 종목코드 목록을 보고 True면 연속조회를 멈춘다(예: 보통주 30개가 찼을 때).
+    """
     body = {
         "mrkt_tp": market,
         "mang_stk_incls": "1" if include_managed else "0",
         "stex_tp": client.stex_tp,
     }
-    pages = await client.call("ka10032", body, max_pages=max_pages)
+    seen: list[str] = []
+
+    def stop(page: dict[str, Any]) -> bool:
+        seen.extend(base_code(r.get("stk_cd")) for r in page.get("trde_prica_upper") or [])
+        return enough is not None and enough(seen)
+
+    pages = await client.call("ka10032", body, max_pages=max_pages, stop=stop if enough else None)
     return [
         RankRow(
             rank=to_int(r.get("now_rank")),
@@ -633,3 +644,66 @@ async def monthly_bars(
             turnover_rate=to_float(r.get("trde_tern_rt")),
         ))
     return bars
+
+
+# ---------------------------------------------------------------- ka20001 업종현재가(지수)
+@dataclass(frozen=True)
+class IndexQuote:
+    code: str                    # 001 코스피, 101 코스닥
+    value: float | None          # 지수(소수, 부호 떼고)
+    change: float | None         # 전일대비(부호 유지)
+    change_rate: float | None    # 등락률(%)
+    value_krw: int | None        # 거래대금(원) ← 명세 백만원
+    rising: int | None
+    falling: int | None
+
+
+INDEX_MARKET = {"001": "0", "101": "1"}  # ka20001 mrkt_tp: 0 코스피, 1 코스닥
+
+
+async def sector_price(client: KiwoomClient, code: Literal["001", "101"]) -> IndexQuote:
+    """업종현재가요청(ka20001). 2026-12-06 실제 응답: cur_prc '-5241.55', flu_rt '-5.01'(명세와 같음)."""
+    page = (await client.call("ka20001", {"mrkt_tp": INDEX_MARKET[code], "inds_cd": code}))[0]
+    v = to_float(page.get("cur_prc"))
+    return IndexQuote(
+        code=code,
+        value=abs(v) if v is not None else None,
+        change=to_float(page.get("pred_pre")),
+        change_rate=to_float(page.get("flu_rt")),
+        value_krw=million_to_won(page.get("trde_prica")),
+        rising=to_int(page.get("rising")),
+        falling=to_int(page.get("fall")),
+    )
+
+
+# ---------------------------------------------------------------- ka10051 업종별투자자순매수
+@dataclass(frozen=True)
+class InvestorFlow:
+    market: str                  # KOSPI / KOSDAQ
+    foreign_krw: int | None      # 외국인 순매수(원) ← 억원
+    inst_krw: int | None         # 기관계
+    indiv_krw: int | None        # 개인
+    etc_corp_krw: int | None     # 기타법인
+
+
+FLOW_MARKET = {"KOSPI": ("0", "001"), "KOSDAQ": ("1", "101")}
+
+
+async def sector_investors(client: KiwoomClient, market: Literal["KOSPI", "KOSDAQ"]) -> InvestorFlow | None:
+    """업종별투자자순매수요청(ka10051), 금액 기준. 종합 행(001/101, 통합이면 001_AL)만 쓴다.
+
+    2026-12-06 실제 응답: 순매수는 억원(코스피 외국인 '-9812'). 이 응답의 cur_prc('-524155')·flu_rt('-501')는
+    ×100 정수라 쓰지 않는다(지수는 ka20001).
+    """
+    mrkt_tp, total_cd = FLOW_MARKET[market]
+    pages = await client.call("ka10051", {"mrkt_tp": mrkt_tp, "amt_qty_tp": "0", "stex_tp": client.stex_tp})
+    for r in (pages[0].get("inds_netprps") or []) if pages else []:
+        if base_code(r.get("inds_cd")) == total_cd:
+            return InvestorFlow(
+                market=market,
+                foreign_krw=hundred_million_to_won(r.get("frgnr_netprps")),
+                inst_krw=hundred_million_to_won(r.get("orgn_netprps")),
+                indiv_krw=hundred_million_to_won(r.get("ind_netprps")),
+                etc_corp_krw=hundred_million_to_won(r.get("etc_corp_netprps")),
+            )
+    return None

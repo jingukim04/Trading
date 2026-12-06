@@ -110,3 +110,31 @@ CREATE TABLE IF NOT EXISTS job_runs (
     status      TEXT NOT NULL,                -- running / ok / failed / stopped
     message     TEXT
 );
+
+-- 키움 테마 캐시(장 전에 한 번 받고 장중에는 다시 부르지 않는다. ka90001 → ka90002)
+CREATE TABLE IF NOT EXISTS themes (
+    theme_cd     TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    stock_cnt    INTEGER,
+    updated_dt   TEXT NOT NULL               -- 받은 날(KST)
+);
+
+CREATE TABLE IF NOT EXISTS theme_members (
+    theme_cd     TEXT NOT NULL,
+    code         TEXT NOT NULL,
+    name         TEXT,
+    updated_dt   TEXT NOT NULL,
+    PRIMARY KEY (theme_cd, code)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_theme_members_code ON theme_members(code);
+
+-- 내 테마 사전: 키움 테마보다 먼저 적용. assign = 이 테마로 묶음, exclude = 이 키움 테마에서 뺌
+CREATE TABLE IF NOT EXISTS my_theme_dict (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    code         TEXT NOT NULL,
+    theme_name   TEXT NOT NULL,
+    action       TEXT NOT NULL CHECK (action IN ('assign', 'exclude')),
+    memo         TEXT,
+    updated_at   TEXT NOT NULL,
+    UNIQUE (code, theme_name, action)
+);

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 
 class KiwoomError(Exception):
     def __init__(self, message: str, *, api_id: str = "", return_code: int | None = None,
@@ -15,6 +17,27 @@ class KiwoomError(Exception):
         if status is not None:
             parts.append(f"(HTTP {status})")
         super().__init__(" ".join(p for p in parts if p))
+
+
+class KiwoomAuthError(KiwoomError):
+    """토큰을 새로 받아 다시 보내도 인증 오류(8005 등)가 난 경우."""
+
+
+_EMBEDDED_CODE_RE = re.compile(r"\[(\d{3,5}):|CODE=(\d{3,5})")
+
+
+def embedded_code(msg: object) -> int | None:
+    """return_msg 안의 '[8005:…]'(REST) 또는 'CODE=8005'(WebSocket)에서 코드를 꺼낸다(키움 공식 SDK 방식)."""
+    m = _EMBEDDED_CODE_RE.search(str(msg or ""))
+    return int(m.group(1) or m.group(2)) if m else None
+
+
+def is_auth_error(code: object, msg: object, codes: tuple[int, ...]) -> bool:
+    try:
+        c = int(code)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        c = None
+    return c in codes or embedded_code(msg) in codes
 
 
 class OrderApiBlocked(KiwoomError):

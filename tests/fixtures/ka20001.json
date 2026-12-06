@@ -1,0 +1,19 @@
+{
+ "cur_prc": "-5241.55",
+ "pred_pre_sig": "5",
+ "pred_pre": "-276.72",
+ "flu_rt": "-5.01",
+ "trde_qty": "261714",
+ "trde_prica": "26045701",
+ "open_pric": "+5619.51",
+ "high_pric": "+5682.55",
+ "low_pric": "-5226.87",
+ "rising": "127",
+ "stdns": "24",
+ "fall": "759",
+ "upl": "1",
+ "lst": "0",
+ "inds_cur_prc_tm": [],
+ "return_code": 0,
+ "return_msg": "정상적으로 처리되었습니다"
+}

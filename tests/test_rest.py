@@ -198,3 +198,33 @@ async def test_watch_info_rejects_more_than_100(client, server):
     with pytest.raises(ValueError):
         await rest.watch_info(client, [f"{i:06d}" for i in range(101)])
     assert server.requests == []
+
+
+# ---------------------------------------------------------------- ka20001, ka10051 (2026-12-06 실제 응답 모양)
+from goldkey.kiwoom.rest import sector_investors, sector_price  # noqa: E402
+from tests.conftest import load_fixture as _lf  # noqa: E402
+
+
+async def test_sector_price_index(client, server):
+    server.add("ka20001", _lf("ka20001"))
+    q = await sector_price(client, "001")
+    assert server.calls("ka20001")[0]["body"] == {"mrkt_tp": "0", "inds_cd": "001"}
+    assert (q.value, q.change, q.change_rate) == (5241.55, -276.72, -5.01)
+    assert q.value_krw == 26_045_701 * 1_000_000 and (q.rising, q.falling) == (127, 759)
+
+
+async def test_sector_investors_uses_total_row_in_eok(client, server):
+    server.add("ka10051", _lf("ka10051"))
+    f = await sector_investors(client, "KOSPI")
+    assert server.calls("ka10051")[0]["body"] == {"mrkt_tp": "0", "amt_qty_tp": "0", "stex_tp": "1"}
+    assert f.foreign_krw == -9812 * 100_000_000 and f.inst_krw == 5656 * 100_000_000
+    assert f.indiv_krw == -5069 * 100_000_000
+
+
+async def test_sector_investors_accepts_al_suffix_and_missing(client, server):
+    body = _lf("ka10051")
+    body["inds_netprps"][0]["inds_cd"] = "001_AL"
+    server.add("ka10051", body)
+    assert (await sector_investors(client, "KOSPI")).foreign_krw == -981_200_000_000
+    server.add("ka10051", {"inds_netprps": [], "return_code": 0})
+    assert await sector_investors(client, "KOSDAQ") is None

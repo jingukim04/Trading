@@ -102,3 +102,33 @@ def test_old_db_gets_new_columns(tmp_path):
         assert old.m2 == 1 and old.hist_days is None and old.recent_break() is None
     with Store(path):   # 두 번 열어도 문제없음
         pass
+
+
+def test_theme_cache_and_my_dict():
+    s = make_store()
+    assert s.themes_updated() is None
+    s.replace_themes([("T1", "반도체", 2), ("T2", "HBM", 1)],
+                     {"T1": [("005930", "삼성전자"), ("000660", "SK하이닉스")], "T2": [("000660", "SK하이닉스")]},
+                     date(2026, 12, 6))
+    assert s.themes_updated() == date(2026, 12, 6)
+    assert s.stock_themes() == {"000660": ["T1", "T2"], "005930": ["T1"]}
+    assert s.theme_names() == {"T1": "반도체", "T2": "HBM"}
+    s.replace_themes([("T3", "전선", 0)], {}, date(2026, 12, 7))     # 통째로 바뀜
+    assert s.theme_names() == {"T3": "전선"} and s.stock_themes() == {}
+    s.add_my_theme("000660", "HBM", "assign", "메모")
+    s.add_my_theme("000660", "HBM", "assign", "고친 메모")              # 같은 규칙은 덮어씀
+    s.add_my_theme("005930", "반도체", "exclude")
+    rows = s.my_themes()
+    assert [(r["code"], r["action"], r["memo"]) for r in rows] == [("000660", "assign", "고친 메모"),
+                                                                    ("005930", "exclude", "")]
+    s.delete_my_theme(rows[0]["id"])
+    assert len(s.my_themes()) == 1
+
+
+def test_kki_saved_and_mapped():
+    s = make_store()
+    st = ChartStats("005930", date(2026, 12, 4), 1, 1, date(2026, 12, 4), 490, 0.95, 1, date(2026, 12, 4),
+                    1, 1, 1.0, False, None, 1.0, kki=True, kki_dt=date(2026, 11, 3))
+    s.save_chart_stats(st)
+    assert s.chart_stats("005930").kki_dt == date(2026, 11, 3)
+    assert s.kki_map() == {"005930": date(2026, 11, 3)}

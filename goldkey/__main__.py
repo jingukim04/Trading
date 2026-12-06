@@ -3,6 +3,8 @@
   uv run python -m goldkey init-db
   uv run python -m goldkey job backfill [--limit N] [--codes 005930,000660] [--redo] [--no-list]
   uv run python -m goldkey job indicators [--codes 005930,000660]   # 키움 호출 없이 지표만 다시 계산
+  uv run python -m goldkey job themes      # 키움 테마 캐시(ka90001 → ka90002) 다시 받기
+  uv run python -m goldkey run             # 주도센터 창
 """
 
 from __future__ import annotations
@@ -71,6 +73,26 @@ def _indicators(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _themes() -> int:
+    from goldkey.clock import now_kst
+    from goldkey.jobs.themes import print_progress, refresh_themes
+
+    cfg = load_config()
+    with Store(cfg.db_path) as store:
+        run_id = store.job_start("themes")
+        try:
+            async with KiwoomClient(load_kiwoom_credentials(), cfg.kiwoom, exchange=cfg.exchange) as client:
+                res = await refresh_themes(client, store, cfg, today=now_kst().date(), progress=print_progress)
+        except BaseException as exc:
+            store.job_finish(run_id, "failed", str(exc))
+            raise
+        store.job_finish(run_id, "ok" if not res.failed else "partial",
+                         f"themes={res.themes} members={res.members} failed={len(res.failed)} calls={res.calls}")
+    print(f"끝: 테마 {res.themes}개, 구성종목 {res.members}건, 실패 {len(res.failed)}, "
+          f"키움 호출 {res.calls}회, {res.seconds:.0f}초")
+    return 0 if not res.failed else 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="goldkey")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -82,6 +104,8 @@ def main(argv: list[str] | None = None) -> int:
     bf.add_argument("--codes", help="쉼표로 구분한 종목코드만 받기")
     bf.add_argument("--redo", action="store_true", help="이미 받은 종목도 다시 받기")
     bf.add_argument("--no-list", action="store_true", help="종목 목록(ka10099) 갱신 생략")
+    jobs.add_parser("themes", help="키움 테마 캐시 다시 받기(ka90001 → ka90002, 장 전에 한 번)")
+    sub.add_parser("run", help="주도센터 창 띄우기")
     ind = jobs.add_parser("indicators", help="저장된 일봉·월봉으로 고가 계단·chart_stats 다시 계산(키움 호출 없음)")
     ind.add_argument("--codes", help="쉼표로 구분한 종목코드만")
     args = parser.parse_args(argv)
@@ -93,6 +117,11 @@ def main(argv: list[str] | None = None) -> int:
             with Store(cfg.db_path):
                 print(f"스키마 준비 완료: {cfg.db_path}")
             return 0
+        if args.cmd == "run":
+            from goldkey.ui.main_window import run_app
+            return run_app()
+        if args.cmd == "job" and args.job == "themes":
+            return asyncio.run(_themes())
         if args.cmd == "job" and args.job == "indicators":
             return _indicators(args)
         if args.cmd == "job" and args.job == "backfill":

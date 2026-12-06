@@ -23,7 +23,7 @@ import httpx
 
 from goldkey.config import KiwoomConfig, KiwoomCredentials
 from goldkey.kiwoom.auth import KST, TOKEN_API_ID, TOKEN_PATH, Token, parse_expires_dt, token_request_body
-from goldkey.kiwoom.errors import KiwoomError, OrderApiBlocked
+from goldkey.kiwoom.errors import KiwoomAuthError, KiwoomError, OrderApiBlocked, is_auth_error
 
 log = logging.getLogger("goldkey.kiwoom")
 
@@ -38,6 +38,8 @@ ENDPOINTS: dict[str, str] = {
     "ka10083": "/api/dostk/chart",     # 주식월봉차트조회요청
     "ka10095": "/api/dostk/stkinfo",   # 지정종목 정보요청(관심종목, 여러 종목 | 구분)
     "ka10099": "/api/dostk/stkinfo",   # 종목정보 리스트
+    "ka10051": "/api/dostk/sect",      # 업종별투자자순매수요청
+    "ka20001": "/api/dostk/sect",      # 업종현재가요청
     "ka90001": "/api/dostk/thme",      # 테마그룹별요청
     "ka90002": "/api/dostk/thme",      # 테마구성종목요청
 }
@@ -46,6 +48,10 @@ _EXCHANGE_STEX = {"KRX": "1", "SOR": "3"}
 _EXCHANGE_SUFFIX = {"KRX": "", "SOR": "_AL"}
 
 StopFn = Callable[[dict[str, Any]], bool]
+
+
+class _AuthFailed(Exception):
+    """인증 오류 응답(토큰 무효·만료). _request가 토큰을 새로 받아 한 번 다시 보낸다."""
 
 
 @dataclass(frozen=True)
@@ -136,6 +142,25 @@ class KiwoomClient:
             cont_yn, next_key = "Y", resp.next_key
         return pages
 
+    async def access_token(self) -> str:
+        """지금 쓸 수 있는 접근토큰(실시간 WebSocket LOGIN용). 값을 로그·화면에 내지 않는다."""
+        return await self._ensure_token()
+
+    async def refresh_token(self, stale: str | None = None) -> str:
+        """토큰을 강제로 새로 받는다. stale을 주면, 그 사이 다른 호출이 이미 새로 받았을 때는 다시 받지 않는다.
+
+        같은 앱키를 쓰는 다른 프로그램(백필, 스크립트, 키움 MCP)이 토큰을 받아 이 토큰이 무효가 되었을 때 쓴다.
+        """
+        async with self._token_lock:
+            if self._token is not None and stale is not None and self._token.value != stale:
+                return self._token.value
+            self._token = await self._issue_token()
+            log.warning("인증 오류로 접근토큰을 새로 받음")
+            return self._token.value
+
+    def is_auth_error(self, code: object, msg: object) -> bool:
+        return is_auth_error(code, msg, self._cfg.auth_error_codes)
+
     # ----- 내부 -----
     @staticmethod
     def _check_allowed(api_id: str) -> None:
@@ -165,12 +190,19 @@ class KiwoomClient:
     async def _request(self, api_id: str, path: str, body: dict[str, Any], *,
                        cont_yn: str | None, next_key: str | None) -> _Response:
         token = await self._ensure_token()
-        headers = {"api-id": api_id, "authorization": f"Bearer {token}"}
-        if cont_yn:
-            headers["cont-yn"] = cont_yn
-        if next_key:
-            headers["next-key"] = next_key
-        return await self._send_with_retry(api_id, path, body, headers=headers)
+        for attempt in (1, 2):
+            headers = {"api-id": api_id, "authorization": f"Bearer {token}"}
+            if cont_yn:
+                headers["cont-yn"] = cont_yn
+            if next_key:
+                headers["next-key"] = next_key
+            try:
+                return await self._send_with_retry(api_id, path, body, headers=headers)
+            except _AuthFailed as exc:
+                if attempt == 2:
+                    raise KiwoomAuthError(f"토큰을 새로 받아도 인증 오류: {exc}", api_id=api_id) from None
+                token = await self.refresh_token(stale=token)
+        raise AssertionError("unreachable")
 
     async def _throttle(self) -> None:
         async with self._throttle_lock:
@@ -210,6 +242,8 @@ class KiwoomClient:
         try:
             data = resp.json()
         except ValueError:
+            if resp.status_code == 401 and api_id != TOKEN_API_ID:
+                raise _AuthFailed("HTTP 401") from None
             raise KiwoomError("응답이 JSON이 아닙니다.", api_id=api_id, status=resp.status_code) from None
         if not isinstance(data, dict):
             raise KiwoomError("응답 형식이 객체가 아닙니다.", api_id=api_id, status=resp.status_code)
@@ -221,6 +255,8 @@ class KiwoomClient:
             raise KiwoomError(f"return_code 해석 불가: {raw_code!r}", api_id=api_id) from None
         msg = str(data.get("return_msg") or "").strip()
 
+        if api_id != TOKEN_API_ID and (resp.status_code == 401 or (code != 0 and self.is_auth_error(code, msg))):
+            raise _AuthFailed(f"return_code {code} {msg}".strip())
         if code in self._cfg.retry_return_codes:
             return f"return_code {code} {msg}".strip()
         if code != 0:

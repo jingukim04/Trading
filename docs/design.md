@@ -4,7 +4,7 @@
 
 ## 0. 설계 원칙
 
-- **프로세스 2종**: ① 화면 프로세스 `python -m goldkey run`은 PySide6와 asyncio(qasync)로 장 전·장중·마감 작업과 화면을 함께 돌린다. ② 일괄 작업 프로세스 `python -m goldkey job <premarket|close|nightly|backfill|finance>`는 화면 없이 돌고, Windows 작업 스케줄러가 부른다(등록은 platform_utils).
+- **프로세스 2종**: ① 화면 프로세스 `python -m goldkey run`은 PySide6 창이다. 키움 조회·실시간은 **별도 작업 스레드**(`app/worker.py`의 QThread, 자체 asyncio 루프, 계산은 Qt 없는 `app/service.py`)가 하고, 결과를 바꿀 수 없는 스냅샷(`app/state.py`)으로 Qt 시그널에 실어 보낸다. 화면 스레드는 그리기만 하고 키움을 부르지 않는다(처음 계획한 qasync 한 루프 방식 대신, 2026-12-06 6단계). ② 일괄 작업 프로세스 `python -m goldkey job <premarket|close|nightly|backfill|finance>`는 화면 없이 돌고, Windows 작업 스케줄러가 부른다(등록은 platform_utils).
 - **키움 호출은 한 곳에서만**: `kiwoom/client.py`가 0.25초 간격, 429·1700~1702 재시도(2초 쉬고 최대 3번), 연속조회(cont-yn/next-key)를 맡는다. 두 프로세스가 동시에 키움을 부르지 않도록 `data/kiwoom.lock` 파일 잠금을 쓴다.
 - **주문 차단**: client는 허용 목록(아래 4장 표의 api-id)에 있는 것만 보내고 `kt`로 시작하는 api-id는 예외를 낸다. 테스트로 이를 확인한다.
 - **단위 통일**: DB에는 금액은 원(정수), 가격은 원(정수), 등락률은 %(실수)로 넣는다. 변환은 `kiwoom/parse.py` 한 곳에서 한다(예: ka10081 거래대금 백만원, ka10083 월봉 거래대금 원, ka10051 순매수 억원).
@@ -18,6 +18,11 @@
   | 0B 실시간 item | 005930 | 005930_AL |
   | ka90005 mrkt_tp / stex_tp | P00101·P10102 / 1 | P001_AL01·P101_AL02 / 3 |
   | ka10173 조건검색 | stex_tp=K (KRX만 지원, 고정) | 같음 |
+
+- **같은 앱키를 쓰는 다른 프로그램**(백필·`job themes`·check 스크립트·Claude Code 키움 MCP)
+  - 명세(au10001, 0B·0J)와 키움 공식 SDK에는 새 토큰 발급 때 옛 토큰이 무효가 되는지, WebSocket 중복 LOGIN 때 앞 연결이 끊기는지 **적혀 있지 않다**. SDK는 인증 오류 코드 8005·8031·8103(return_code, 또는 return_msg 안 `[8005:` / `CODE=8005`)이 오면 토큰을 새로 받아 다시 시도한다.
+  - **실측(2026-12-06, scripts/check_token_session.py)**: ① 유효기간 안에 토큰을 다시 받으면 **같은 토큰이 온다**(A == B). 옛 토큰으로 조회해도 정상. ② 같은 앱키로 WebSocket에 두 번째 LOGIN하면 **앞 연결이 곧바로 끊긴다**(ConnectionClosedOK "Bye"). 같은 토큰이든 새 토큰이든 같다. → 앱이 켜진 동안 다른 프로그램이 실시간에 접속하면 앱 실시간이 끊기고, 앱이 다시 접속하면 그쪽이 끊긴다. REST는 서로 영향이 없다.
+  - **앱은 결과와 상관없이 스스로 복구한다**: REST(`kiwoom/client.py`)는 인증 오류·HTTP 401이면 토큰을 강제로 새로 받아(lock으로 1번만) 한 번 다시 보내고, 그래도 실패하면 KiwoomAuthError. WebSocket(`kiwoom/realtime.py`)은 LOGIN 인증 오류면 토큰을 새로 받고, 끊기거나 `ws_ping_timeout_sec` 동안 아무것도 안 오면 2·4·8…최대 30초 간격으로 다시 접속해 구독(0J+0B)을 복원한다. 60초 안에 5번 넘게 끊기면 30초 쉬고 상태줄에 '다른 프로그램이 같은 키를 쓰는지 확인'을 표시한다. 실시간이 끊긴 동안에도 30초 REST 순위로 화면을 채운다.
 
   주의(통합을 쓰지 않는 이유): 넥스트레이드(NXT)가 2025년 3월에 시작해서 통합 일봉은 그 전후로 기준이 바뀐다. 또 통합 값에는 08:00 프리마켓 시가와 NXT 거래량이 섞인다. 2026-12-04 실제 비교(scripts/check_aftermarket.py): SK하이닉스 시가 KRX 1,387,000 / 통합 1,395,000, 삼성전자 고가 210,500 / 212,000, 거래량 2,621만 / 4,142만 주(종가는 같음). 통합을 쓰면 3년치 M2·20일 평균 거래량이 2025년 3월 전후로 기준이 달라지고, 갭 관찰(시가 대비)과 거래량 2배 조건도 정규장 기준과 어긋난다.
 
@@ -58,6 +63,7 @@ Trading/
 │  │  ├─ three_beat.py          점수(0~4), 리스트 모드(점수순 / 4점만), 태그
 │  │  ├─ themes.py              +4% 묶기, 주도 판정, 대장주, 다중 테마 배정, 내 테마 사전 적용
 │  │  ├─ badges.py              끼, 갭 관찰
+│  │  ├─ session.py             장 운영일(휴장일 목록), 시간대(장 전·관망·장중·장 마감), 09:50 1회 알림
 │  │  └─ subscriptions.py       실시간 100개 배분(우선순위, 바꿈 최소화)
 │  ├─ jobs/
 │  │  ├─ scheduler.py           화면 프로세스 안의 시간표(QTimer/asyncio), 장 운영일만
@@ -67,9 +73,15 @@ Trading/
 │  │  ├─ nightly.py             20:30 일봉 추가, 지표 미리 계산, 후보 풀, 뉴스 삭제
 │  │  ├─ finance.py             DART 재무·감사의견 갱신(주 1회 + 정기공시 발견 시)
 │  │  ├─ indicators.py          저장된 봉으로 고가 계단·chart_stats 계산(백필·밤 작업 공통)
+│  │  ├─ themes.py              키움 테마 캐시 받기(`job themes`, ka90001+ka90002)
 │  │  └─ backfill.py            최초 설치: 일봉 3년·월봉, 이어받기(지난 3개월 '추정' 캘린더는 다음 단계)
+│  ├─ app/                      6단계: 화면과 수집을 잇는 층
+│  │  ├─ state.py               화면에 넘기는 스냅샷(바꿀 수 없는 값)
+│  │  ├─ service.py             주도센터 수집·계산(asyncio, Qt 없음, 테스트 대상)
+│  │  └─ worker.py              service를 별도 QThread·asyncio 루프에서 돌리고 시그널로 전달
 │  └─ ui/
-│     ├─ main_window.py         탭 4개, 항상 위 토글, 상태줄(호출 수, WS 구독 수, 작업 상태)
+│     ├─ widgets.py             숫자 형식·색, 창 상태 저장(data/ui_state.json)
+│     ├─ main_window.py         탭 4개(지금은 주도센터만), 항상 위·알림·소리 토글, 상태줄(시간대, 마지막 갱신, 테마 캐시 날짜, 실시간 연결)
 │     ├─ leader_center.py       시장 요약 띠, 테마 카드, 대장주, 배지, 수급 타임라인, 시간대 안내
 │     ├─ three_beat_view.py     3박자 표, 표시 방식 안내, 새 종목 소리
 │     ├─ material_feed.py       공시·뉴스 피드(종목·테마 연결)
@@ -78,7 +90,7 @@ Trading/
 │     └─ models.py              Qt 표 모델, 신호
 ├─ scripts/
 │  ├─ check_kiwoom.py(거래대금 상위·테마), check_watch.py(ka10095 묶음), check_aftermarket.py, check_stock_info.py(ka10001)
-│  ├─ check_highs.py(저장된 일봉으로 2년·상장 이후 최고가), check_themes.py(ka90001/90002, 다음 단계)
+│  ├─ check_highs.py(저장된 일봉으로 2년·상장 이후 최고가), check_themes.py(테마 캐시·상위 30 중 테마 없는 종목), check_market.py(ka20001·ka10051), check_token_session.py(같은 앱키 토큰·WS 중복)
 │  ├─ check_watch.py(ka10095 배치 크기), check_investor.py(ka10051/10065/90005), check_ws.py(0B/0J 100개)
 │  └─ check_dart.py, check_naver.py      각각 상위 10개 출력 → 영웅문과 비교
 ├─ tests/
@@ -168,7 +180,7 @@ Trading/
 
 ## 3. 하루 일정
 
-장 운영일만 돈다(clock.py의 휴장일 목록). 모든 키움 호출은 client.py 간격 규칙을 따른다.
+장 운영일만 돈다: 평일이면서 config `market.holidays`(YYYY-MM-DD 목록)에 없는 날(`logic/session.py`). **목록이 비어 있으면 휴장일도 평일이면 장이 열린 것으로 판단하므로** 해마다 KRX 휴장일을 넣는다(2026-12-25, 2026-12-31, 2027-01-01 입력됨). 모든 키움 호출은 client.py 간격 규칙을 따른다.
 
 ### 장 전 08:30 (`job premarket`, 작업 스케줄러가 08:25에 실행, 약 2~3분)
 1. 토큰 발급(au10001).
@@ -178,6 +190,14 @@ Trading/
 5. 밤 사이 공시 한 번 훑기: DART list.json(전 영업일 15:30 이후~지금) → disclosures, 분류.
 6. 오늘 후보 풀(candidate_pool) 확정, 재무 탈락 종목 제거.
 7. 화면 프로세스 자동 실행(작업 스케줄러, 08:40).
+
+### 주도센터 창 (`python -m goldkey run`, 6단계 구현)
+
+- 시작: 종목 목록이 비면 ka10099, 테마 캐시는 없거나 오늘 것이 아니고 장중이 아니면 ka90001+ka90002로 다시 받는다(장중에는 어제 캐시를 그대로 쓰고 상태줄에 캐시 날짜 표시).
+- 장중(장 운영일 09:00~15:30): ka20001×2·ka10051×2·ka10032로 첫 화면 → WebSocket 0J(001·101)·0B(상위 30+대장주, 98개 이내) 구독. 체결이 오면 시세를 바꾸고 200ms(`ui_batch_ms`)마다 다시 묶어 화면에 보낸다. ka10032+ka10095(시가·기준가) 30초, ka10051 5분. 순위가 바뀌면 REG/REMOVE 차이만 보낸다. 09:50 '수급 확인' 알림 1회.
+- 장이 닫힌 시간(08:00 전·15:30 뒤·주말·휴장일): WebSocket을 열지 않고 REST로 마지막 거래일 값을 `closed_poll_min`(5분)마다 받는다. 상태줄 '장 마감 · 마지막 거래일 M/D 기준'. 갭은 배지 대신 표에 '갭 +x.x% 출발'로만.
+- 주도 테마가 없으면 '쉬는 날'을 크게 표시. 주도 테마가 새로 생기거나 없어지거나 대장주가 바뀌면 알림·소리(`alert_cooldown_sec` 60초 안 같은 내용은 다시 안 알림, 상단 토글로 끔).
+- 창 크기·위치·항상 위·알림·소리 토글은 `data/ui_state.json`.
 
 ### 장중 09:00~15:30 (화면 프로세스의 intraday 루프)
 | 주기 | 할 일 | 호출 |
@@ -236,8 +256,8 @@ ka10099 → 보통주(약 2,570종목)마다 ka10081(3년) + ka10083(상장 이�
 | ka10032 | 거래대금상위 | /api/dostk/rkinfo | mrkt_tp=000, mang_stk_incls=0, stex_tp={ex} | 장중 30초, 마감 | 거래대금 백만원, flu_rt 부호 % |
 | ka90001 | 테마그룹별 | /api/dostk/thme | qry_tp=0, date_tp=1, flu_pl_amt_tp=3, stex_tp={ex} | 장 전 | 과거 날짜 입력 없음(n일 전 기간수익률만) |
 | ka90002 | 테마구성종목 | /api/dostk/thme | thema_grp_cd, stex_tp={ex} (date_tp는 선택) | 장 전, 테마 수만큼 | 장중 호출 금지 |
-| ka20001 | 업종현재가 | /api/dostk/sect | mrkt_tp(0/1), inds_cd(001/101) | WebSocket 끊겼을 때 지수 대체, 마감 | 지수 부호 포함 |
-| ka10051 | 업종별투자자순매수 | /api/dostk/sect | mrkt_tp(0/1), amt_qty_tp=0(금액), stex_tp={ex} (base_dt 선택) | 시장 요약 5분 | 순매수 **억원**, 종합 행(001_AL/101_AL)만 사용 |
+| ka20001 | 업종현재가 | /api/dostk/sect | mrkt_tp(0/1), inds_cd(001/101) | 시작·장 마감 지수, WebSocket 끊겼을 때 대체 | 실제 응답이 명세대로 소수(cur_prc '-5241.55', flu_rt '-5.01'), 거래대금 백만원(2026-12-06) |
+| ka10051 | 업종별투자자순매수 | /api/dostk/sect | mrkt_tp(0/1), amt_qty_tp=0(금액), stex_tp={ex} (base_dt 선택) | 시장 요약 5분 | 순매수 **억원**(12/4 코스피 외국인 −9,812억 등, 네 주체 합 ≈ 0). KRX에서 종합 행 inds_cd는 `001`·`101`. 같은 응답의 cur_prc('-524155')·flu_rt('-501')는 ×100 정수라(명세 설명과 다름, 예시와 같음) 쓰지 않고 지수는 ka20001로 받는다(2026-12-06) |
 | ka10065 | 장중투자자별매매상위 | /api/dostk/rkinfo | trde_tp=1, mrkt_tp=000, orgn_tp(9000 외국인 / 9999 기관계) | 수급 타임라인 4회 | amt_qty_tp=1(금액)일 때 백만원 |
 | ka90005 | 프로그램매매추이 시간대별 | /api/dostk/mrkcond | date, amt_qty_tp=1, mrkt_tp(exchange에 따라 P00101·P10102 또는 P001_AL01·P101_AL02), min_tic_tp=1, stex_tp={ex} | 시장 요약 5분 | 백만원 |
 | 0B | 주식체결(실시간) | websocket | trnm=REG, grp_no, refresh=1, data[{item:종목코드{ex}, type:0B}] | 장중 | 10 현재가, 12 등락률, 13 누적거래량, 14 누적거래대금(백만원), 16 시가 |
@@ -301,7 +321,12 @@ nightly: {daily_source: watch}   # watch(ka10095 100개 묶음). daily_chart(ka1
 schedule: {premarket: "08:30", open: "09:00", close: "15:30", close_save: "15:40", nightly: "20:30",
            rank_poll_sec: 30, pool_poll_sec: 30, dart_poll_sec: 60, news_poll_min: 5, flows_poll_min: 5, snapshot_min: 10,
            supply_slots: ["09:50", "11:00", "13:00", "15:20"], watch_window: ["09:00", "09:30"], supply_alert: "09:50"}
-leader: {rank_top: 30, min_chg: 4.0, leading_chg: 5.0, leading_cnt: 3, kki_value_krw: 100000000000, kki_chg: 10.0, kki_days: 250, gap_min_chg: 2.0, gap_watch_min: 60}
+leader: {rank_top: 30, rank_max_pages: 3, min_chg: 4.0, leading_chg: 5.0, leading_cnt: 3, min_card_members: 1,
+         kki_value_krw: 100000000000, kki_chg: 10.0, kki_days: 250, gap_min_chg: 2.0, gap_watch_min: 60, alert_cooldown_sec: 60}
+market: {holidays: ["2026-12-25", "2026-12-31", "2027-01-01"]}   # 비어 있으면 휴장일도 평일이면 장중으로 판단
+ui: {always_on_top: true, alerts: true, sound: true, show_three_beat_badge: false}   # 3박자 배지는 7단계 전까지 숨김
+# kiwoom에 추가: auth_error_codes: [8005, 8031, 8103], ws_ping_timeout_sec: 90, ws_backoff_max_sec: 30
+# schedule에 추가: premarket_open "08:00", watch_until "09:30", closed_poll_min 5, ui_batch_ms 200
 three_beat: {m2_days: 490, near_ratio: 0.95, min_history_days: 490, recent_break_days: 10, gc_short: 5, gc_long: 20, gc_within: 3, vol_mult: 2.0, vol_avg_days: 20, value_min_krw: 10000000000, list_threshold: 20}
 finance: {loss_years: 2, exclude_capital_impair: true, exclude_bad_audit: true, exclude_managed: true}
 pool: {max: 400, m2_ratio: 0.85, gc_gap: 1.10, recent_theme_days: 5}
@@ -317,15 +342,17 @@ materials: {good: [...], bad: [...], hold: [...]}   # spec 3장 분류 키워드
 1. ~~ka10095에 `|`로 한 번에 넣을 수 있는 종목 수~~ **완료(2026-12-06, check_watch.py)**: 최대 100개. 101개부터 return_code 5 "허용된 요청 개수를 초과[1634]". `kiwoom.watch_batch: 100`.
 2. ~~20:30 ka10095 일봉에 애프터마켓 체결이 섞이는지~~ **완료(2026-12-06, check_aftermarket.py)**: 2026-12-04 거래대금 상위 5종목의 시·고·저·종·거래량·거래대금이 ka10095와 ka10081에서 KRX·통합 모두 같음(30개 값 전부). 밤 일봉은 ka10095로 받는다. 단, 확인은 주말(장 마감 후 최종값)에 했고 20:30 당일에 다시 본 것은 아니다. 통합 값에는 NXT 체결이 섞인다(0장 주의).
 3. ~~거래소 구분 기본값~~ **완료(2026-12-06)**: KRX로 정함. 이유는 0장 주의.
-4. ka10032 한 쪽에 몇 줄이 오는지(아직 확인 안 함). **ETF는 섞인다(2026-12-06 확인: KODEX 200, KODEX 인버스, KODEX 레버리지가 상위 5위 안)** → stocks.kind로 걸러 30위를 채운다.
+4. ka10032 한 쪽에 몇 줄이 오는지: **100줄(2026-12-06)**. 보통 1쪽으로 보통주 30개가 차고, 못 채우면 3쪽까지 받는다. **ETF는 섞인다(2026-12-06 확인: KODEX 200, KODEX 인버스, KODEX 레버리지가 상위 5위 안)** → stocks.kind로 걸러 30위를 채운다.
    **거르는 기준 완료(2026-12-06, ka10099 실제 응답, logic/universe.py)**:
    - marketCode '0'(거래소)·'10'(코스닥)만 주식. 코스피 목록에 섞여 오는 ETF '8', ETN '60'·'70'·'90', 리츠 '6', 인프라 '2', 뮤추얼펀드 '4'는 제외.
    - 우선주: 종목코드 끝자리가 '0'이 아님(코스피 107, 코스닥 2). 이름 끝 '우'와 정확히 일치. 이름으로 거르면 '에코글로우'·'성우'가 잘못 걸려서 코드로 거른다.
    - 스팩: companyClassName '스팩' 또는 이름 규칙(스팩N호·제N호스팩·기업인수목적). 분류값만으로는 '유진스팩10호' 등 4개가 빠지고, '아인스팩씨엔에스'(일반 기업)는 남겨야 해서 둘 다 쓴다.
    - 결과: 보통주 2,570 / 우선주 109 / 스팩 68 / ETF 1,194 / ETN 360 / 리츠 22 / 인프라 2 / 펀드 1.
-5. 키움 테마 개수(ka90001)와 ka90002 date_tp 없이 호출되는지.
+5. ~~키움 테마 개수(ka90001)와 ka90002 date_tp 없이 호출되는지~~ **완료(2026-12-06, job themes·check_themes.py)**: 테마 142개(ka90001 2쪽: 100+42), ka90002는 date_tp 없이 테마마다 1쪽, 구성종목 897건(639종목), 145회 36초. **커버리지가 좁다**: 12/4 거래대금 상위 보통주 30개 중 16개(엑스게이트·지니언스·SK스퀘어·HD현대일렉트릭 등)가 어느 키움 테마에도 없다. 삼성전자도 '반도체_생산' 1개뿐. → 내 테마 사전이 꼭 필요하다.
 6. 0J 지수 구독이 100개 한도에 들어가는지, 101개째 등록 시 오류 응답.
 7. ~~ka10001 재무 필드가 실제로 어떤 값으로 오는지~~ **완료(2026-12-06, check_stock_info.py)**: 필드 이름은 명세 표와 맞음. 현재가·고저가·상하한가·거래량·시가총액(억원)·자본금(억원)이 ka10095와 같음. 매출·영업이익·순이익은 억원, 최근 한 해치. 상장주식(flo_stk)·유통주식(dstr_stk)·ka10095 주식수(stkcnt)는 천주 단위(명세와 다름, 주식수×현재가 = 시가총액으로 확인).
-8. ka10051 종합 행의 업종코드 형식(001_AL 등)과 장중 갱신 주기.
+8. ka10051 종합 행의 업종코드 형식: **KRX면 `001`·`101`(2026-12-06)**. 장중 갱신 주기는 아직 확인 안 함(월요일 장중).
 9. 네이버 약관에서 뉴스 건수를 재료 판정에 써도 되는지: 사람이 원문 확인 후 `news.use_for_score`를 true로 바꿀지 결정(기본 false, 그때까지 재료 판정은 DART 공시만, 뉴스는 화면 표시만).
 
+10. 같은 앱키의 토큰·WebSocket 중복 동작 **완료(2026-12-06, check_token_session.py)**: 0장 '같은 앱키' 항목.
+11. 0B·0J 실시간 수신(필드 값·단위, 끊김 복구)은 장중에만 확인된다. 월요일 장중 확인 항목.
