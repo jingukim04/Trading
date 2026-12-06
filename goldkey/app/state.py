@@ -41,3 +41,9 @@ class Snapshot:
     notice: str = ""                            # 진행 상황·오류 안내
     theme_names: dict[str, str] = field(default_factory=dict)
     stock_themes: dict[str, list[str]] = field(default_factory=dict)
+    kki_rule: str = "거래대금 1,000억 이상 +29% 이상"   # 끼 툴팁(config 값으로 만든다)
+    data_src: str = "rank"                     # rank: 키움 순위(ka10032) / db: 마지막 거래일 일봉 DB(장 전 빈 순위일 때)
+    data_src_day: date | None = None           # db일 때 일봉 날짜
+    unclassified: tuple[dict, ...] = ()        # 그날 분류 필요 종목(classify_needed, 지금도 내 테마가 없는 것)
+    my_themes: tuple[str, ...] = ()            # 내 테마 이름 목록(넣기 메뉴용)
+    links: dict[str, tuple[str, str | None]] = field(default_factory=dict)   # 키움 테마명 → (link|hide, 내 테마)

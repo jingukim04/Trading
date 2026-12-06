@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS daily_bars (
     volume    INTEGER,
     value_krw INTEGER,
     adj_flag  INTEGER NOT NULL DEFAULT 1,     -- 1 수정주가
+    close_ext INTEGER,                         -- ka10081 원래 종가(2026-09-14부터 애프터마켓 포함). close는 판정용 정규장 종가
+    close_src TEXT,                            -- regular(9/14 전) / next_day(다음 날 현재가−전일대비) / base(ka10095 기준가) / ext(아직 못 고침)
     PRIMARY KEY (code, dt)
 ) WITHOUT ROWID;
 
@@ -138,3 +140,25 @@ CREATE TABLE IF NOT EXISTS my_theme_dict (
     updated_at   TEXT NOT NULL,
     UNIQUE (code, theme_name, action)
 );
+
+-- 키움 테마 → 내 테마 연결 / 숨김 (2026-12-07). 키움 테마명으로 잇는다(142개 이름이 모두 다름)
+CREATE TABLE IF NOT EXISTS theme_links (
+    kiwoom_name  TEXT PRIMARY KEY,
+    action       TEXT NOT NULL CHECK (action IN ('link', 'hide')),
+    my_theme     TEXT,
+    memo         TEXT,
+    updated_at   TEXT NOT NULL
+);
+
+-- 분류 필요: 그날 거래대금 상위 30 중 내 테마(직접·연결)가 없었던 종목
+CREATE TABLE IF NOT EXISTS classify_needed (
+    dt          TEXT NOT NULL,
+    code        TEXT NOT NULL,
+    name        TEXT,
+    first_seen  TEXT NOT NULL,
+    best_rank   INTEGER,
+    max_chg     REAL,
+    value_krw   INTEGER,
+    hint        TEXT,                       -- 키움 테마나 업종
+    PRIMARY KEY (dt, code)
+) WITHOUT ROWID;

@@ -55,6 +55,7 @@ class LeaderConfig:
     alert_cooldown_sec: int = 60
     sector_cards: bool = True       # 키움·내 사전 테마가 없는 후보를 업종(stocks.up_name)으로 묶어 카드로 보임
     sector_can_lead: bool = False   # 업종 카드도 주도 판정·알림·'쉬는 날' 판정에 넣을지(업종은 단위가 커서 기본 끔)
+    theme_source: str = "my_first"  # my_first: 내 테마 → 연결된 키움 → 연결 안 된 키움 → 업종 / my_only: 연결 안 된 키움 안 씀
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,7 @@ class BackfillConfig:
     monthly_max_pages: int = 30
     bar_complete_after: time = time(20, 10)
     max_consecutive_errors: int = 5
+    aftermarket_start: date = date(2026, 9, 14)   # 이날부터 ka10081 종가에 애프터마켓이 섞임 → 정규장 종가로 고침
 
 
 @dataclass(frozen=True)
@@ -184,10 +186,13 @@ def load_config(path: Path | None = None) -> Config:
         monthly_max_pages=int(b.get("monthly_max_pages", 30)),
         bar_complete_after=time(int(hh), int(mm)),
         max_consecutive_errors=int(b.get("max_consecutive_errors", 5)),
+        aftermarket_start=date.fromisoformat(str(b.get("aftermarket_start", "2026-09-14"))),
     )
     ld = raw.get("leader") or {}
     leader = LeaderConfig(**{f: type(getattr(LeaderConfig(), f))(ld[f]) for f in LeaderConfig.__dataclass_fields__
                              if f in ld})
+    if leader.theme_source not in ("my_first", "my_only"):
+        raise ConfigError(f"leader.theme_source는 my_first 또는 my_only (받은 값 {leader.theme_source!r})")
     sc = raw.get("schedule") or {}
     sched_kw = {}
     for f in ScheduleConfig.__dataclass_fields__:

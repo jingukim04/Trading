@@ -52,7 +52,7 @@ def test_my_dict_assign_exclude_and_new_name():
              MyThemeRule("C", "로봇", "assign")]
     b = board([q("A", 6, 100), q("B", 6, 90), q("C", 6, 80)], themes, rules=rules)
     by = {c.key: [m.quote.code for m in c.members] for c in b.cards}
-    assert by == {"T4": ["A", "B"], "my:로봇": ["C"]}
+    assert by == {"my:원전": ["A", "B"], "my:로봇": ["C"]}      # B는 키움 '원전'이 내 테마 '원전'에 자동 연결
     assert [c.name for c in b.cards if c.key == "my:로봇"] == ["로봇"]
     assert all(m.by_my_dict for m in b.top)
 
@@ -109,3 +109,47 @@ def test_exclude_all_kiwoom_themes_falls_back_to_sector():
     b = build_board(quotes, kinds={}, stock_themes={"K1": ["T1"]}, theme_names={"T1": "반도체"},
                     rules=[MyThemeRule("K1", "반도체", "exclude")], sectors=SECT)
     assert [c.name for c in b.cards] == ["업종: 전기/전자"]
+
+
+def test_tiers_my_first():
+    # A: 내 테마 직접, B: 키움 T1(반도체장비)을 내 테마 '반도체'에 연결, C: 연결 안 된 키움 T3, D: 숨긴 키움 T2 → 업종
+    themes = {"B": ["T1"], "C": ["T3"], "D": ["T2"], "E": []}
+    rules = [MyThemeRule("A", "반도체", "assign")]
+    links = {"반도체장비": ("link", "반도체"), "HBM": ("hide", None)}
+    quotes = [q("A", 6, 100), q("B", 6, 90), q("C", 6, 80), q("D", 6, 70), q("E", 6, 60)]
+    b = build_board(quotes, kinds={}, stock_themes=themes, theme_names=NAMES, rules=rules, links=links,
+                    sectors={"D": "화학"})
+    src = {m.quote.code: m.source for m in b.top}
+    assert src == {"A": "my", "B": "linked", "C": "kiwoom", "D": "sector", "E": "none"}
+    by = {c.key: [m.quote.code for m in c.members] for c in b.cards}
+    assert by == {"my:반도체": ["A", "B"], "T3": ["C"], "sector:화학": ["D"]}
+    assert [m.quote.code for m in b.unclassified] == ["C", "D", "E"]
+
+
+def test_my_only_skips_unlinked_kiwoom():
+    themes = {"B": ["T1"], "C": ["T3"]}
+    links = {"반도체장비": ("link", "반도체")}
+    b = build_board([q("B", 6, 90), q("C", 6, 80)], kinds={}, stock_themes=themes, theme_names=NAMES,
+                    links=links, sectors={"C": "전기"}, cfg=LeaderConfig(theme_source="my_only"))
+    assert {m.quote.code: m.source for m in b.top} == {"B": "linked", "C": "sector"}
+
+
+def test_unclassified_ignores_change_rate():
+    b = build_board([q("A", 1.0, 100)], kinds={}, stock_themes={}, theme_names=NAMES)
+    assert [m.quote.code for m in b.unclassified] == ["A"] and b.cards == ()
+
+
+def test_theme_source_must_be_known(tmp_path):
+    import pytest as _pt
+    import yaml
+
+    from goldkey.config import CONFIG_PATH, ConfigError, load_config
+    raw = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+    raw["leader"]["theme_source"] = "kiwoom_first"
+    p = tmp_path / "c.yaml"
+    p.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
+    with _pt.raises(ConfigError):
+        load_config(p)
+    raw["leader"]["theme_source"] = "my_only"
+    p.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
+    assert load_config(p).leader.theme_source == "my_only"

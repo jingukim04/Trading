@@ -2,8 +2,11 @@
 
 1. 거래대금 상위에서 보통주만(ETF·ETN·스팩·우선주 제외) 거래대금 순 rank_top(30)개.
 2. 그중 등락률 ≥ min_chg(+4%) 종목을 테마로 묶는다.
-3. 테마 배정: 내 테마 사전을 먼저 적용(assign = 그 테마로, exclude = 그 키움 테마에서 뺌).
-   한 종목이 여러 테마에 걸리면 오늘 후보 중 같은 테마에 함께 든 종목이 가장 많은 테마로.
+3. 테마 배정(2026-12-07, 내 테마 목록 중심): 앞 단계에 하나라도 있으면 그 단계만 쓴다.
+   ① 내 테마(my_theme_dict assign) → ② 내 테마에 연결된 키움 테마(theme_links link, 또는 이름이 같은 키움 테마)
+   → ③ 연결 안 된 키움 테마(theme_source=my_first일 때만, 숨김·exclude 제외) → ④ 업종 → ⑤ 테마 없음.
+   ①②는 같은 'my:이름' 키라 한 카드로 합쳐진다.
+   한 단계 안에서 여러 테마면 오늘 후보 중 같은 테마에 함께 든 종목이 가장 많은 테마로.
    동률이면 그 테마 후보 합산 거래대금이 큰 쪽, 그다음 테마 키 순.
 4. 카드: 종목 수, 합산 거래대금, 대장주(등락률 1위, 동률이면 거래대금), +leading_chg(5%) 이상 수.
    leading_cnt(3)개 이상이면 '주도'. 카드는 합산 거래대금 순.
@@ -67,7 +70,13 @@ class Member:
     quote: Quote
     rank: int                   # 보통주 기준 거래대금 순위(1부터)
     theme_keys: tuple[str, ...]  # 이 종목이 걸린 테마 키들(사전 적용 뒤)
-    by_my_dict: bool            # 내 테마 사전으로 배정됐는지
+    by_my_dict: bool            # 내 테마 사전(직접·연결·빼기)이 영향을 줬는지
+    source: str = "none"        # my / linked / kiwoom / sector / none
+
+    @property
+    def classified(self) -> bool:
+        """내 테마(직접 또는 연결)로 정해졌는지. 아니면 '분류 필요'."""
+        return self.source in ("my", "linked")
 
 
 @dataclass(frozen=True)
@@ -99,28 +108,67 @@ class Board:
     def leading(self) -> tuple[ThemeCard, ...]:
         return tuple(c for c in self.cards if c.is_leading)
 
+    @property
+    def unclassified(self) -> tuple[Member, ...]:
+        """거래대금 상위(등락률 무관) 중 내 테마(직접·연결)가 없는 종목."""
+        return tuple(m for m in self.top if not m.classified)
+
 
 def _leader_key(m: Member) -> tuple:
     return (-(m.quote.change_rate or 0.0), -(m.quote.value_krw or 0), m.quote.code)
 
 
-def candidate_themes(code: str, kiwoom: Iterable[str], names: Mapping[str, str],
-                     rules: Iterable[MyThemeRule]) -> tuple[tuple[str, ...], bool]:
-    """내 테마 사전을 적용한 이 종목의 테마 키 목록과 '사전으로 정해졌는지'."""
-    mine = [r for r in rules if r.code == code]
-    assigns = [r.theme_name for r in mine if r.action == "assign"]
-    excludes = {r.theme_name for r in mine if r.action == "exclude"}
+Links = Mapping[str, tuple[str, str | None]]     # 키움 테마명 → (link|hide, 내 테마)
+
+
+def my_theme_names(rules: Iterable[MyThemeRule], links: Links = {}) -> set[str]:
+    """내 테마 목록: 직접 넣은(assign) 테마 이름 + 연결표의 연결 대상."""
+    out = {r.theme_name for r in rules if r.action == "assign"}
+    out |= {m for a, m in links.values() if a == "link" and m}
+    return out
+
+
+def resolve(code: str, kiwoom: Iterable[str], names: Mapping[str, str], rules: Iterable[MyThemeRule], *,
+            links: Links = {}, theme_source: str = "my_first", mine_names: set[str] | None = None,
+            sector: str | None = None, sector_cards: bool = True) -> tuple[tuple[str, ...], str, bool]:
+    """이 종목의 (테마 키들, source, 사전 영향 여부). 단계 규칙은 모듈 설명 3."""
+    rules = [r for r in rules if r.code == code]
+    mine_names = mine_names if mine_names is not None else my_theme_names(rules, links)
+    assigns = [r.theme_name for r in rules if r.action == "assign"]
+    excludes = {r.theme_name for r in rules if r.action == "exclude"}
     if assigns:
-        by_name = {n: cd for cd, n in names.items()}
-        return tuple(dict.fromkeys(by_name.get(n, MY_PREFIX + n) for n in assigns)), True
-    keys = tuple(k for k in kiwoom if names.get(k, k) not in excludes and k not in excludes)
-    return keys, bool(excludes)
+        return tuple(dict.fromkeys(MY_PREFIX + n for n in assigns)), "my", True
+    linked, unlinked = [], []
+    for k in kiwoom:
+        nm = names.get(k, k)
+        if nm in excludes or k in excludes:
+            continue
+        act, target = links.get(nm, (None, None))
+        if act == "hide":
+            continue
+        if act == "link" and target:
+            linked.append(MY_PREFIX + target)
+        elif nm in mine_names:                       # 이름이 같은 키움 테마는 자동 연결
+            linked.append(MY_PREFIX + nm)
+        else:
+            unlinked.append(k)
+    touched = bool(excludes)
+    if linked:
+        return tuple(dict.fromkeys(linked)), "linked", True
+    if unlinked and theme_source == "my_first":
+        return tuple(unlinked), "kiwoom", touched
+    if sector_cards and sector:
+        return (SECTOR_PREFIX + sector,), "sector", touched
+    return (), "none", touched
 
 
 def build_board(quotes: Iterable[Quote], *, kinds: Mapping[str, str], stock_themes: Mapping[str, list[str]],
                 theme_names: Mapping[str, str], rules: Iterable[MyThemeRule] = (),
-                cfg: LeaderConfig = LeaderConfig(), sectors: Mapping[str, str] | None = None) -> Board:
+                cfg: LeaderConfig = LeaderConfig(), sectors: Mapping[str, str] | None = None,
+                links: Links | None = None) -> Board:
     rules = list(rules)
+    links = links or {}
+    mine_names = my_theme_names(rules, links)
     commons, excluded = [], []
     for q in quotes:
         if kinds.get(q.code, "common") == "common":   # 목록에 없는 새 종목은 보통주로 본다
@@ -132,10 +180,10 @@ def build_board(quotes: Iterable[Quote], *, kinds: Mapping[str, str], stock_them
 
     members: list[Member] = []
     for i, q in enumerate(top_quotes, start=1):
-        keys, mine = candidate_themes(q.code, stock_themes.get(q.code, []), theme_names, rules)
-        if not keys and cfg.sector_cards and sectors and sectors.get(q.code):
-            keys = (SECTOR_PREFIX + sectors[q.code],)
-        members.append(Member(q, i, keys, mine))
+        keys, source, touched = resolve(q.code, stock_themes.get(q.code, []), theme_names, rules, links=links,
+                                        theme_source=cfg.theme_source, mine_names=mine_names,
+                                        sector=(sectors or {}).get(q.code) or None, sector_cards=cfg.sector_cards)
+        members.append(Member(q, i, keys, touched, source))
 
     cands = [m for m in members if (m.quote.change_rate or 0.0) >= cfg.min_chg - 1e-9]
     count: dict[str, int] = {}

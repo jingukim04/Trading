@@ -18,7 +18,7 @@ from goldkey.kiwoom.rest import trade_value_top
 async def main() -> None:
     setup_logging()
     cfg = load_config()
-    with Store(cfg.db_path) as s:
+    with Store.open(cfg) as s:
         names = s.theme_names()
         st = s.stock_themes()
         print(f"테마 캐시 {s.themes_updated()}: 테마 {len(names)}개, 테마에 든 종목 {len(st)}개")

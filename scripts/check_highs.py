@@ -32,7 +32,7 @@ def main(codes: list[str]) -> int:
         print(f"DB가 없습니다: {cfg.db_path}\n먼저 백필을 실행하세요.")
         return 1
     missing = []
-    with Store(cfg.db_path) as store:
+    with Store.open(cfg) as store:
         for code in codes:
             stock = store.stock(code)
             stats = store.chart_stats(code)

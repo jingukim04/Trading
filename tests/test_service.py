@@ -135,3 +135,69 @@ async def test_my_dict_rebuild(server, fake_time, store):
     names = {c.name for c in snaps[-1].board.cards}
     assert names == {"반도체", "로봇"}
     await s.client.aclose()
+
+
+async def test_unclassified_recorded_and_filtered(server, fake_time, store):
+    serve_closed(server)
+    s, snaps, _ = svc(server, fake_time, store, SUN)
+    await s.step()
+    snap = snaps[-1]
+    codes = [r["code"] for r in snap.unclassified]
+    assert codes == ["000001", "000002", "000003", "000004"]           # 상위(보통주) 모두 내 테마 없음
+    assert snap.unclassified[0]["hint"] == "키움: 반도체"
+    store.set_theme_link("반도체", "link", "반도체주")                 # 키움 테마를 내 테마에 연결
+    s.rebuild_now()
+    assert snaps[-1].unclassified == () and snaps[-1].board.cards[0].name == "반도체주"
+    assert snaps[-1].my_themes == ("반도체주",)
+    await s.client.aclose()
+
+
+ZERO_ROWS = [(c, n, 0, 0, 0.0, 0) for c, n, *_ in ROWS]
+
+
+def seed_bars(store):
+    from goldkey.logic.bars import Bar
+    for code, prev, close, val in [("000001", 10000, 10600, 9 * 10**11), ("000002", 10000, 10700, 7 * 10**11),
+                                   ("000003", 10000, 10500, 6 * 10**11)]:
+        store.replace_daily(code, [Bar(date(2026, 12, 3), prev, prev, prev, prev, 1, 1),
+                                   Bar(date(2026, 12, 4), close, close, close, close, 1, val)])
+
+
+async def test_empty_rank_before_open_uses_db_and_records_nothing(server, fake_time, store):
+    from goldkey.app.service import rank_usable
+    seed_bars(store)
+    store.add_classify_needed(date(2026, 12, 4), [("000009", "빈값", 1, 0.0, 0, "")])   # 예전에 잘못 쌓인 줄
+    server.add("ka20001", load_fixture("ka20001"))
+    server.add("ka20001", load_fixture("ka20001"))
+    server.add("ka10051", load_fixture("ka10051"))
+    server.add("ka10051", {"inds_netprps": [], "return_code": 0})
+    server.add("ka10032", rank_page(ZERO_ROWS))
+    pre = datetime(2026, 12, 7, 7, 35, tzinfo=KST)
+    s, snaps, alerts = svc(server, fake_time, store, pre)
+    assert store.classify_needed(date(2026, 12, 4)) == []                # 시작할 때 지움
+    await s.step()
+    snap = snaps[-1]
+    assert snap.data_src == "db" and snap.data_src_day == date(2026, 12, 4)
+    assert [m.quote.code for m in snap.board.top] == ["000001", "000002", "000003"]
+    assert snap.board.top[0].quote.change_rate == 6.0
+    assert [r["code"] for r in store.classify_needed(date(2026, 12, 4))] == ["000001", "000002", "000003"]
+    assert store.classify_needed(date(2026, 12, 4))[0]["max_chg"] == 6.0
+    assert store.classify_needed(date(2026, 12, 7)) == [] and alerts == []      # 오늘 날짜로는 안 넣음
+    assert not rank_usable([], 30)
+    await s.client.aclose()
+
+
+async def test_empty_rank_live_skips_round(server, fake_time, store):
+    serve_live = [rank_page(ROWS), rank_page(ZERO_ROWS)]
+    server.add("ka10032", serve_live[0])
+    server.add("ka10095", watch_page(["000001", "000002", "000003", "000004"]))
+    server.add("ka10032", serve_live[1])
+    s, snaps, alerts = svc(server, fake_time, store, MON_10)
+    await s.poll_rank()
+    before = s.board
+    n_rows = len(store.classify_needed(date(2026, 12, 7)))
+    n_alerts = len(alerts)
+    await s.poll_rank()                                                   # 0 응답: 이 회차 건너뜀
+    assert s.board is before and s.data_src == "rank"
+    assert len(store.classify_needed(date(2026, 12, 7))) == n_rows and len(alerts) == n_alerts
+    await s.client.aclose()

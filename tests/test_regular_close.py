@@ -1,0 +1,169 @@
+import sqlite3
+from datetime import date, datetime
+
+import pytest
+
+from goldkey.clock import KST
+from goldkey.config import Config, KiwoomConfig
+from goldkey.db.store import StockRow, Store
+from goldkey.jobs.daily import run_daily
+from goldkey.jobs.regular_close import keep_base, run_base_close, run_regular_close
+from goldkey.logic.bars import Bar
+from goldkey.logic.regular_close import RawBar, fix_series
+from tests.conftest import make_client
+
+D = date
+
+
+def bar(d, close, low=None, high=None, vol=100):
+    return Bar(d, close, high or close + 1000, low or close - 1000, close, vol, close * vol)
+
+
+# ---------------------------------------------------------------- 규칙
+def test_fix_series_rules():
+    raw = [
+        RawBar(bar(D(2026, 9, 11), 10000), None),          # 9/14 전: regular
+        RawBar(bar(D(2026, 9, 14), 10200), +200),
+        RawBar(bar(D(2026, 9, 15), 10500), +400),          # → 9/14 정규장 = 10500-400 = 10100
+        RawBar(bar(D(2026, 9, 16), 10600, low=10550, high=10900), +300),   # → 9/15 = 10300 (범위 안)
+        RawBar(bar(D(2026, 9, 17), 13000), +5000),         # → 9/16 = 8000: 범위(10550~10900) 밖
+    ]
+    fixed, issues = fix_series(raw, code="X")
+    got = {fb.bar.date: (fb.bar.close, fb.close_ext, fb.close_src) for fb in fixed}
+    assert got[D(2026, 9, 11)] == (10000, 10000, "regular")
+    assert got[D(2026, 9, 14)] == (10100, 10200, "next_day")
+    assert got[D(2026, 9, 15)] == (10300, 10500, "next_day")
+    assert got[D(2026, 9, 16)] == (10600, 10600, "ext")           # 범위 밖 → 그대로
+    assert got[D(2026, 9, 17)] == (13000, 13000, "ext")           # 마지막 봉
+    assert [(i.date, i.estimate) for i in issues] == [(D(2026, 9, 16), 8000)]
+    f14 = next(fb for fb in fixed if fb.bar.date == D(2026, 9, 14))
+    assert (f14.bar.high, f14.bar.low, f14.bar.volume) == (11200, 9200, 100)   # 고가·저가·거래량은 그대로
+
+
+# ---------------------------------------------------------------- 저장·마이그레이션
+def test_migration_fills_close_meta(tmp_path):
+    p = tmp_path / "m.db"
+    con = sqlite3.connect(p)
+    con.execute("CREATE TABLE daily_bars (code TEXT NOT NULL, dt TEXT NOT NULL, open INTEGER, high INTEGER, "
+                "low INTEGER, close INTEGER, volume INTEGER, value_krw INTEGER, adj_flag INTEGER NOT NULL DEFAULT 1, "
+                "PRIMARY KEY (code, dt)) WITHOUT ROWID")
+    con.executemany("INSERT INTO daily_bars (code, dt, close) VALUES ('A', ?, ?)",
+                    [("2026-09-11", 100), ("2026-09-14", 200)])
+    con.commit()
+    con.close()
+    with Store(p) as s:
+        assert s.daily_close_meta("A")[D(2026, 9, 11)][:3] == (100, 100, "regular")
+        assert s.daily_close_meta("A")[D(2026, 9, 14)][:3] == (200, 200, "ext")
+        s.set_daily_close("A", D(2026, 9, 14), 190, "next_day")
+        s.conn.commit()
+    with Store(p) as s:                                     # 다시 열어도 그대로
+        assert s.daily_close_meta("A")[D(2026, 9, 14)][:3] == (190, 200, "next_day")
+        assert s.fill_close_meta() == 0
+
+
+def test_replace_keeps_base_and_insert_new_only():
+    s = Store(":memory:")
+    s.replace_daily("A", [bar(D(2026, 12, 3), 100), bar(D(2026, 12, 4), 200)])
+    s.set_daily_close("A", D(2026, 12, 4), 195, "base")
+    fixed, _ = fix_series([RawBar(bar(D(2026, 12, 3), 100), None), RawBar(bar(D(2026, 12, 4), 200), +100)])
+    kept = keep_base(fixed, s.daily_close_meta("A"))
+    assert (kept[-1].bar.close, kept[-1].close_src) == (195, "base")
+    s.replace_daily("A", kept)
+    assert s.daily("A")[-1].close == 195
+    assert s.insert_new_daily("A", [bar(D(2026, 12, 4), 999), bar(D(2026, 12, 7), 210)]) == 1
+    assert [b.close for b in s.daily("A")] == [100, 195, 210]
+
+
+# ---------------------------------------------------------------- 작업(가짜 키움)
+def ka10081(rows):
+    """rows: (YYYYMMDD, 종가, 전일대비) 최신이 앞."""
+    return {"return_code": 0, "stk_cd": "X", "stk_dt_pole_chart_qry": [
+        {"cur_prc": str(c), "trde_qty": "100", "trde_prica": "1", "dt": d, "open_pric": str(c),
+         "high_pric": str(c + 1000), "low_pric": str(c - 1000), "pred_pre": f"{p:+d}", "pred_pre_sig": "2",
+         "trde_tern_rt": "0"} for d, c, p in rows]}
+
+
+def watch(rows):
+    return {"return_code": 0, "atn_stk_infr": [
+        {"stk_cd": c, "stk_nm": c, "cur_prc": "1", "base_pric": str(b), "pred_pre": "0", "pre_sig": "3",
+         "flu_rt": "0", "open_pric": "1", "high_pric": "1", "low_pric": "1", "close_pric": "1", "trde_qty": "1",
+         "trde_prica": "1", "cntr_str": "0", "upl_pric": "1", "lst_pric": "1", "dt": dt, "cntr_tm": "084000"}
+        for c, b, dt in rows]}
+
+
+@pytest.fixture
+def store():
+    s = Store(":memory:")
+    s.upsert_stocks([StockRow("000001", "가", "KOSPI", "0", "common"), StockRow("000002", "나", "KOSPI", "0", "common")])
+    for code in ("000001", "000002"):
+        s.replace_daily(code, [bar(D(2026, 12, 2), 10000), bar(D(2026, 12, 3), 10400), bar(D(2026, 12, 4), 10300)])
+    yield s
+    s.close()
+
+
+CFG = Config(kiwoom=KiwoomConfig())
+MON_0840 = datetime(2026, 12, 7, 8, 40, tzinfo=KST)
+
+
+async def test_regular_close_fixes_ext_and_skips_adjusted(server, fake_time, store):
+    server.add("ka10081", ka10081([("20261207", 10500, +150), ("20261204", 10300, -200),
+                                   ("20261203", 10400, +300), ("20261202", 10000, 0)]))
+    server.add("ka10081", ka10081([("20261204", 5150, -100), ("20261203", 5200, 0)]))   # 액면분할 등: 값이 다름
+    r = await run_regular_close(make_client(server, fake_time), store, CFG, now=lambda: MON_0840)
+    m = store.daily_close_meta("000001")
+    assert m[D(2026, 12, 2)][:3] == (10100, 10000, "next_day")       # 10400-300
+    assert m[D(2026, 12, 3)][:3] == (10500, 10400, "next_day")       # 10300-(-200)
+    assert m[D(2026, 12, 4)][:3] == (10350, 10300, "next_day")       # 12/7 장중 봉의 10500-150
+    assert r.adj_changed == ["000002"] and store.daily_close_meta("000002")[D(2026, 12, 3)][2] == "ext"
+    r2 = await run_regular_close(make_client(server, fake_time), store, CFG, codes=["000001"], now=lambda: MON_0840)
+    assert r2.skipped_done == 1                                       # 이어받기
+
+
+async def test_base_close_only_today_rows(server, fake_time, store):
+    server.add("ka10095", watch([("000001", 10350, "20261207"), ("000002", 99999, "20261207")]))
+    r = await run_base_close(make_client(server, fake_time), store, CFG, now=lambda: MON_0840)
+    assert r.applied == 1 and r.prev_day == D(2026, 12, 4)
+    assert store.daily_close_meta("000001")[D(2026, 12, 4)][:3] == (10350, 10300, "base")
+    assert [i.code for i in r.issues] == ["000002"]                   # 범위(9300~11300) 밖 → 그대로
+    assert store.daily_close_meta("000002")[D(2026, 12, 4)][2] == "ext"
+
+
+async def test_base_close_not_today_changes_nothing(server, fake_time, store):
+    server.add("ka10095", watch([("000001", 10350, "20261204"), ("000002", 10350, "20261204")]))
+    r = await run_base_close(make_client(server, fake_time), store, CFG, now=lambda: MON_0840)
+    assert r.nothing_today and r.applied == 0 and r.not_today_dates == {"2026-12-04": 2}
+    assert store.daily_close_meta("000001")[D(2026, 12, 4)][2] == "ext"
+
+
+async def test_base_close_needs_last_bar_previous_day(server, fake_time, store):
+    server.add("ka10095", watch([("000001", 10350, "20261208"), ("000002", 10350, "20261208")]))
+    r = await run_base_close(make_client(server, fake_time), store, CFG,
+                             now=lambda: datetime(2026, 12, 8, 8, 40, tzinfo=KST))
+    assert r.applied == 0 and r.last_bar_mismatch == ["000001", "000002"]   # 12/7 봉이 없음
+
+
+async def test_daily_adds_new_bars_fixes_previous_and_keeps_base(server, fake_time, store):
+    store.set_daily_close("000002", D(2026, 12, 4), 10350, "base")
+    rows = [("20261207", 10600, +200), ("20261204", 10300, -200), ("20261203", 10400, +300)]
+    server.add("ka10081", ka10081(rows))
+    server.add("ka10081", ka10081(rows))
+    night = datetime(2026, 12, 7, 20, 30, tzinfo=KST)
+    r = await run_daily(make_client(server, fake_time), store, CFG, now=lambda: night)
+    assert r.target_day == D(2026, 12, 7) and not r.today_excluded and r.new_bars == 2
+    m1, m2 = store.daily_close_meta("000001"), store.daily_close_meta("000002")
+    assert m1[D(2026, 12, 4)][:3] == (10400, 10300, "next_day")      # 10600-200
+    assert m1[D(2026, 12, 7)][:3] == (10600, 10600, "ext")
+    assert m2[D(2026, 12, 4)][:3] == (10350, 10300, "base")          # 아침에 고친 base 유지
+    assert len(store.daily("000001")) == 4                            # 옛 봉 그대로 + 새 봉
+    assert store.chart_stats("000001").calc_dt == D(2026, 12, 7)     # 지표 계산
+    r2 = await run_daily(make_client(server, fake_time), store, CFG, now=lambda: night)
+    assert r2.skipped_done == 2 and r2.calls == 0                     # 이어받기
+
+
+async def test_daily_before_2010_excludes_today(server, fake_time, store):
+    server.add("ka10081", ka10081([("20261207", 10600, +200), ("20261204", 10300, -200)]))
+    r = await run_daily(make_client(server, fake_time), store, CFG, codes=["000001"],
+                        now=lambda: datetime(2026, 12, 7, 19, 0, tzinfo=KST))
+    assert r.today_excluded and r.target_day == D(2026, 12, 4)
+    # 이미 12/4까지 있으니 건너뜀 → 오늘 봉 없음
+    assert D(2026, 12, 7) not in store.daily_close_meta("000001")

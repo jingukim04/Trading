@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPushButton,
     QScrollArea,
     QTableWidget,
     QTableWidgetItem,
@@ -36,7 +37,7 @@ def member_badges(m: Member, snap: Snapshot, show_three_beat: bool) -> list[tupl
     out = []
     kd = snap.kki.get(m.quote.code)
     if kd:
-        out.append(("끼", f"끼: {kd:%Y-%m-%d} 거래대금 1,000억 이상 +10% 이상"))
+        out.append(("끼", f"끼: {kd:%Y-%m-%d} ({snap.kki_rule})"))
     g = snap.gaps.get(m.quote.code)
     if g and g.watching:
         out.append(("갭", f"갭 관찰: 시가 {g.rate:+.1f}% 출발, 장 시작 후 1시간"))
@@ -76,6 +77,7 @@ class MarketStrip(QFrame):
 
 class CardWidget(QFrame):
     clicked = Signal(str)
+    menu_requested = Signal(str, object)     # 키, 화면 좌표
 
     def __init__(self, key: str) -> None:
         super().__init__()
@@ -94,6 +96,9 @@ class CardWidget(QFrame):
     def mousePressEvent(self, e) -> None:  # noqa: N802
         self.clicked.emit(self.key)
 
+    def contextMenuEvent(self, e) -> None:  # noqa: N802
+        self.menu_requested.emit(self.key, e.globalPos())
+
     def show_card(self, card: ThemeCard | None, members: tuple[Member, ...], snap: Snapshot,
                   selected: bool, show_three_beat: bool) -> None:
         lead = card.is_leading if card else False
@@ -104,8 +109,10 @@ class CardWidget(QFrame):
             self.setToolTip("키움 테마가 없어 업종(stocks.up_name) 기준으로 묶음. 단위가 커서 관련 없는 종목이 섞일 수 있음"
                             + ("" if lead else " · 주도 판정·알림 제외(leader.sector_can_lead)"))
         elif card and card.kind == "my":
-            tag += badge_html("내 사전", "#2e7d32") + " "
-            self.setToolTip("")
+            self.setToolTip("내 테마(직접 넣은 종목 + 연결된 키움 테마)")
+        elif card and card.kind == "kiwoom":
+            tag += badge_html("키움", "#8d6e63") + " "
+            self.setToolTip("내 테마에 연결 안 된 키움 테마(보조). 오른쪽 클릭: 내 테마에 연결 / 숨기기")
         else:
             self.setToolTip("")
         value = sum(m.quote.value_krw or 0 for m in members)
@@ -124,6 +131,7 @@ class CardWidget(QFrame):
 
 class CardsPanel(QScrollArea):
     selected = Signal(str)
+    menu_requested = Signal(str, object)
 
     def __init__(self, columns: int = 3) -> None:
         super().__init__()
@@ -152,6 +160,7 @@ class CardsPanel(QScrollArea):
             if w is None:
                 w = CardWidget(k)
                 w.clicked.connect(self._on_click)
+                w.menu_requested.connect(self.menu_requested.emit)
                 self.cards[k] = w
             self.grid.addWidget(w, i // self.columns, i % self.columns)
             w.show_card(card, members, snap, k == self.current, show_three_beat)
@@ -162,6 +171,8 @@ class CardsPanel(QScrollArea):
         self.current = key
         self.selected.emit(key)
 
+
+SOURCE_TAG = {"my": "", "linked": " (연결)", "kiwoom": " (키움)", "sector": "", "none": ""}
 
 COLUMNS = ["순위", "종목", "현재가", "등락률", "거래대금", "배지", "테마"]
 
@@ -188,7 +199,7 @@ class MemberTable(QTableWidget):
             if g and not g.watching:
                 badges.append(f"갭 {g.rate:+.1f}% 출발")
             themes = [key_name(k, snap.theme_names) for k in m.theme_keys]
-            theme_txt = ", ".join(themes) + (" (내 사전)" if m.by_my_dict else "")
+            theme_txt = ", ".join(themes) + SOURCE_TAG.get(m.source, "")
             vals = [str(m.rank), f"{q.name} {q.code}", won(q.price), pct(q.change_rate), eok(q.value_krw),
                     " ".join(badges), theme_txt]
             for c, v in enumerate(vals):
@@ -212,3 +223,48 @@ class NewsPanel(QLabel):
 
 def closed_day_text(d: date) -> str:
     return f"마지막 거래일 {d.month}/{d.day} 기준"
+
+
+class UnclassifiedPanel(QWidget):
+    """분류 필요: 그날 거래대금 상위 30에 들었는데 내 테마(직접·연결)가 없는 종목. 오른쪽 클릭으로 바로 넣기."""
+    export_requested = Signal()
+
+    COLS = ["최고순위", "종목", "최고등락률", "거래대금", "힌트(키움 테마·업종)"]
+
+    def __init__(self) -> None:
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.table = QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        lay.addWidget(self.table)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("오른쪽 클릭: 내 테마에 넣기"))
+        row.addStretch(1)
+        btn = QPushButton("CSV 내보내기…")
+        btn.clicked.connect(self.export_requested.emit)
+        row.addWidget(btn)
+        lay.addLayout(row)
+        self.codes: list[str] = []
+
+    def update_from(self, snap: Snapshot) -> None:
+        rows = snap.unclassified
+        self.codes = [r["code"] for r in rows]
+        self.table.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            chg = r.get("max_chg")
+            vals = [str(r.get("best_rank") or ""), f"{r.get('name') or ''} {r['code']}", pct(chg),
+                    eok(r.get("value_krw")), r.get("hint") or ""]
+            for c, v in enumerate(vals):
+                it = QTableWidgetItem(v)
+                if c in (0, 2, 3):
+                    it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                if c == 2:
+                    it.setForeground(QColor(color_for(chg)))
+                self.table.setItem(i, c, it)

@@ -22,7 +22,9 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSplitter,
+    QFileDialog,
     QSystemTrayIcon,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -31,7 +33,15 @@ from goldkey import platform_utils
 from goldkey.app.state import Snapshot
 from goldkey.config import ROOT, Config, load_config
 from goldkey.db.store import Store
-from goldkey.ui.leader_center import UNTHEMED_KEY, CardsPanel, MarketStrip, MemberTable, NewsPanel, closed_day_text
+from goldkey.ui.leader_center import (
+    UNTHEMED_KEY,
+    CardsPanel,
+    MarketStrip,
+    MemberTable,
+    NewsPanel,
+    UnclassifiedPanel,
+    closed_day_text,
+)
 from goldkey.ui.theme_dict_dialog import ThemeDictDialog
 from goldkey.ui.widgets import LEAD, MUTED, UiState
 
@@ -51,7 +61,7 @@ class MainWindow(QMainWindow):
         self.state = UiState(ui_state_path or ROOT / "data" / "ui_state.json",
                              {"always_on_top": cfg.ui.always_on_top, "alerts": cfg.ui.alerts,
                               "sound": cfg.ui.sound})
-        self.store = Store(cfg.db_path)      # 화면 스레드 전용 연결(내 테마 사전 쓰기·종목 이름)
+        self.store = Store.open(cfg)      # 화면 스레드 전용 연결(내 테마 사전 쓰기·종목 이름)
         self.snap: Snapshot | None = None
         self._build()
         geo = self.state.get_bytes("geometry")
@@ -112,13 +122,20 @@ class MainWindow(QMainWindow):
         split = QSplitter(Qt.Orientation.Vertical)
         self.cards = CardsPanel()
         self.cards.selected.connect(lambda k: self._on_select())
+        self.cards.menu_requested.connect(self._card_menu)
         split.addWidget(self.cards)
         bottom = QSplitter(Qt.Orientation.Horizontal)
         self.table = MemberTable()
         self.table.customContextMenuRequested.connect(self._table_menu)
         bottom.addWidget(self.table)
         self.news = NewsPanel()
-        bottom.addWidget(self.news)
+        self.unclassified = UnclassifiedPanel()
+        self.unclassified.table.customContextMenuRequested.connect(self._unclassified_menu)
+        self.unclassified.export_requested.connect(self.export_unclassified)
+        self.side = QTabWidget()
+        self.side.addTab(self.news, "뉴스·공시")
+        self.side.addTab(self.unclassified, "분류 필요")
+        bottom.addWidget(self.side)
         bottom.setSizes([640, 300])
         split.addWidget(bottom)
         split.setSizes([360, 360])
@@ -164,6 +181,10 @@ class MainWindow(QMainWindow):
             guide = "<b style='color:#ef6c00'>관망 구간</b> (9:00~9:30)"
         else:
             guide = f"<b>{s.label}</b>"
+        if snap.data_src == "db":
+            d = snap.data_src_day or s.data_day
+            head = "<b>장 마감</b>" if s.phase == "closed" else f"<b>{s.label}</b>"
+            guide = f"{head} · 마지막 거래일({d.month}/{d.day}) · DB 기준"
         self.guide.setText(guide)
         upd = snap.updated_at.strftime("%H:%M:%S") if snap.updated_at else "-"
         cache = f"테마 캐시 {snap.theme_cache_dt:%m/%d}" if snap.theme_cache_dt else "테마 캐시 없음"
@@ -179,6 +200,8 @@ class MainWindow(QMainWindow):
         else:
             self.rest.hide()
         self.strip.update_from(snap)
+        self.unclassified.update_from(snap)
+        self.side.setTabText(1, f"분류 필요 ({len(snap.unclassified)})")
         self.cards.update_from(snap, three)
         self._show_members()
 
@@ -221,7 +244,7 @@ class MainWindow(QMainWindow):
             return
         code = self.table.codes[row]
         menu = QMenu(self)
-        a_assign = menu.addAction("이 종목을 다른 테마로 넣기…")
+        a_assign = menu.addAction("이 종목을 내 테마에 넣기…")
         a_excl = None
         card_name = next((c.name for c in self.snap.board.cards if c.key == self.cards.current
                           and c.kind == "kiwoom"), None)
@@ -230,17 +253,70 @@ class MainWindow(QMainWindow):
         a_open = menu.addAction("내 테마 사전 열기")
         act = menu.exec(self.table.viewport().mapToGlobal(pos))
         if act is a_assign:
-            names = sorted(set(self.snap.theme_names.values()))
-            name, ok = QInputDialog.getItem(self, "테마 넣기", f"{code}을(를) 넣을 테마(새 이름도 가능):",
-                                            names, 0, True)
-            if ok and name.strip():
-                self.store.add_my_theme(code, name.strip(), "assign")
-                self._dict_changed()
+            self.assign_my_theme(code)
         elif a_excl is not None and act is a_excl:
             self.store.add_my_theme(code, card_name, "exclude")
             self._dict_changed()
         elif act is a_open:
             self.open_dict()
+
+    def assign_my_theme(self, code: str, name: str | None = None) -> None:
+        """종목을 내 테마에 넣는다(name이 없으면 묻는다: 내 테마 목록에서 고르거나 새 이름)."""
+        if name is None:
+            names = list(self.snap.my_themes) if self.snap else []
+            st = self.store.stock(code)
+            name, ok = QInputDialog.getItem(self, "내 테마에 넣기",
+                                            f"{st.name if st else ''} {code}을(를) 넣을 내 테마(새 이름도 가능):",
+                                            names, 0, True)
+            if not ok:
+                return
+        if name and name.strip():
+            self.store.add_my_theme(code, name.strip(), "assign")
+            self._dict_changed()
+
+    def _unclassified_menu(self, pos) -> None:
+        t = self.unclassified.table
+        row = t.rowAt(pos.y())
+        if row < 0 or row >= len(self.unclassified.codes):
+            return
+        menu = QMenu(self)
+        a = menu.addAction("내 테마에 넣기…")
+        if menu.exec(t.viewport().mapToGlobal(pos)) is a:
+            self.assign_my_theme(self.unclassified.codes[row])
+
+    def _card_menu(self, key: str, global_pos) -> None:
+        if not self.snap:
+            return
+        card = next((c for c in self.snap.board.cards if c.key == key), None)
+        if card is None or card.kind != "kiwoom":
+            return
+        menu = QMenu(self)
+        a_link = menu.addAction(f"'{card.name}'을(를) 내 테마에 연결…")
+        a_hide = menu.addAction(f"'{card.name}' 숨기기")
+        act = menu.exec(global_pos)
+        if act is a_link:
+            name, ok = QInputDialog.getItem(self, "내 테마에 연결", f"키움 '{card.name}'을(를) 연결할 내 테마:",
+                                            list(self.snap.my_themes) or [card.name], 0, True)
+            if ok and name.strip():
+                self.store.set_theme_link(card.name, "link", name.strip())
+                self._dict_changed()
+        elif act is a_hide:
+            self.store.set_theme_link(card.name, "hide")
+            self._dict_changed()
+
+    def export_unclassified(self, path=None) -> None:
+        from goldkey.logic.my_theme_csv import export_unclassified
+
+        if not self.snap:
+            return
+        day = self.snap.session.data_day
+        default = ROOT / "data" / "themes" / f"unclassified_{day:%Y%m%d}.csv"
+        if path is None:
+            default.parent.mkdir(parents=True, exist_ok=True)
+            path, _ = QFileDialog.getSaveFileName(self, "분류 필요 CSV", str(default), "CSV (*.csv)")
+        if path:
+            from pathlib import Path
+            Path(path).write_text(export_unclassified(self.snap.unclassified), encoding="utf-8-sig")
 
     def open_dict(self) -> None:
         dlg = ThemeDictDialog(self.store, self.snap.theme_names if self.snap else {}, self)

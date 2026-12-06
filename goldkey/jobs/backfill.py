@@ -21,6 +21,7 @@ from goldkey.jobs import indicators
 from goldkey.kiwoom import KiwoomClient, KiwoomError
 from goldkey.kiwoom.rest import DailyBar, daily_bars, monthly_bars, stock_list
 from goldkey.logic.bars import Bar
+from goldkey.logic.regular_close import fix_series
 from goldkey.logic.universe import classify, market_of
 
 log = logging.getLogger("goldkey.backfill")
@@ -38,6 +39,7 @@ class BackfillResult:
     skipped_done: int = 0
     done: int = 0
     failed: list[tuple[str, str]] = field(default_factory=list)
+    close_issues: list = field(default_factory=list)   # 정규장 종가로 못 고친 봉(logic.regular_close.Issue)
     not_in_universe: list[str] = field(default_factory=list)
     calls: int = 0
     seconds: float = 0.0
@@ -160,12 +162,18 @@ async def run_backfill(
             continue
         consecutive_errors = 0
 
-        daily = complete_bars([to_bar(b) for b in d_raw], run_now, bf.bar_complete_after)
+        # 정규장 종가로 고친다(오늘 덜 끝난 봉도 전날 정규장 종가 계산엔 쓰고, 저장은 complete_bars 기준).
+        from goldkey.jobs.regular_close import keep_base, to_raw
+        fixed_all, close_issues = fix_series(to_raw(d_raw), bf.aftermarket_start, stock.code)
+        keep = {b.date for b in complete_bars([fb.bar for fb in fixed_all], run_now, bf.bar_complete_after)}
+        fixed = keep_base([fb for fb in fixed_all if fb.bar.date in keep], store.daily_close_meta(stock.code))
+        result.close_issues += [x for x in close_issues if x.date in keep]
+        daily = [fb.bar for fb in fixed]
         monthly = [to_bar(b) for b in m_raw]
         stats, ladder = indicators.compute(stock.code, daily, monthly, cfg.three_beat, cfg.leader)
 
         with store.transaction() as conn:
-            store.replace_daily(stock.code, daily, conn)
+            store.replace_daily(stock.code, fixed, conn)
             store.replace_monthly(stock.code, monthly, conn)
             store.replace_ladder(stock.code, ladder, conn)
             if stats is not None:

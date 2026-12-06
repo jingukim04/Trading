@@ -4,6 +4,9 @@
   uv run python -m goldkey job backfill [--limit N] [--codes 005930,000660] [--redo] [--no-list]
   uv run python -m goldkey job indicators [--codes 005930,000660]   # 키움 호출 없이 지표만 다시 계산
   uv run python -m goldkey job themes      # 키움 테마 캐시(ka90001 → ka90002) 다시 받기
+  uv run python -m goldkey job daily       # 밤 일봉 갱신(평일 20:10 뒤, 약 11분)
+  uv run python -m goldkey job base-close  # 아침: 마지막 봉 종가를 ka10095 기준가(정규장 종가)로
+  uv run python -m goldkey job regular-close  # 한 번: 2026-09-14 이후 일봉 종가를 정규장 종가로
   uv run python -m goldkey run             # 주도센터 창
 """
 
@@ -14,9 +17,11 @@ import asyncio
 import logging
 import sys
 
-from goldkey.config import ConfigError, load_config, load_kiwoom_credentials
+from goldkey.config import ROOT, ConfigError, load_config, load_kiwoom_credentials
 from goldkey.db.store import Store
 from goldkey.kiwoom import KiwoomClient, KiwoomError
+
+THEMES_DIR = ROOT / "data" / "themes"     # 테마 CSV(개인 용도, git 제외)
 
 
 def _setup_logging() -> None:
@@ -29,7 +34,7 @@ async def _backfill(args: argparse.Namespace) -> int:
 
     cfg = load_config()
     codes = [c.strip() for c in args.codes.split(",") if c.strip()] if args.codes else None
-    with Store(cfg.db_path) as store:
+    with Store.open(cfg) as store:
         run_id = store.job_start("backfill")
         status, message = "failed", ""
         try:
@@ -60,7 +65,7 @@ def _indicators(args: argparse.Namespace) -> int:
 
     cfg = load_config()
     codes = [c.strip() for c in args.codes.split(",") if c.strip()] if args.codes else None
-    with Store(cfg.db_path) as store:
+    with Store.open(cfg) as store:
         run_id = store.job_start("indicators")
         started = time.monotonic()
         try:
@@ -78,7 +83,7 @@ async def _themes() -> int:
     from goldkey.jobs.themes import print_progress, refresh_themes
 
     cfg = load_config()
-    with Store(cfg.db_path) as store:
+    with Store.open(cfg) as store:
         run_id = store.job_start("themes")
         try:
             async with KiwoomClient(load_kiwoom_credentials(), cfg.kiwoom, exchange=cfg.exchange) as client:
@@ -93,14 +98,102 @@ async def _themes() -> int:
     return 0 if not res.failed else 2
 
 
+def _print_issues(issues, names: dict[str, str]) -> None:
+    from goldkey.jobs.regular_close import ISSUES_PATH, write_issues
+
+    if not issues:
+        return
+    write_issues(issues, names=names)
+    print(f"정규장 종가로 못 고친 봉 {len(issues)}개(저가~고가 밖, 그대로 둠) → {ISSUES_PATH}")
+    for i in issues[:30]:
+        print(f"  {i.code} {names.get(i.code, '')} {i.date} 원래 {i.close_ext} 추정 {i.estimate} "
+              f"범위 {i.low}~{i.high}")
+
+
+async def _close_job(args: argparse.Namespace) -> int:
+    from goldkey.jobs import indicators
+    from goldkey.jobs.daily import run_daily
+    from goldkey.jobs.regular_close import run_base_close, run_regular_close
+
+    cfg = load_config()
+    codes = [c.strip() for c in args.codes.split(",") if c.strip()] if getattr(args, "codes", None) else None
+    with Store.open(cfg) as store:
+        names = {s.code: s.name for s in store.universe()}
+        run_id = store.job_start(args.job)
+        status, message, rc = "failed", "", 1
+        try:
+            async with KiwoomClient(load_kiwoom_credentials(), cfg.kiwoom, exchange=cfg.exchange) as client:
+                if args.job == "daily":
+                    r = await run_daily(client, store, cfg, codes=codes, redo=args.redo)
+                    print(f"\n끝: 마지막 봉 {r.target_day}"
+                          + (" (20:10 전이라 오늘 봉은 넣지 않음)" if r.today_excluded else "")
+                          + f" · 대상 {r.targets} · 처리 {r.done} · 이미 채움 {r.skipped_done} · 새 봉 {r.new_bars} · "
+                          f"정규장 종가로 고침 {r.fixed_bars} · 지표 다시 계산 {r.recomputed} · 실패 {len(r.failed)} · "
+                          f"키움 호출 {r.calls}회 · {r.seconds / 60:.1f}분")
+                    if r.adj_changed:
+                        print(f"수정주가가 바뀐 종목 {len(r.adj_changed)}개(손대지 않음) → "
+                              f"job backfill --codes {','.join(r.adj_changed[:20])} --redo")
+                    if r.need_backfill:
+                        print(f"일봉이 없는 종목 {len(r.need_backfill)}개(새 상장 등) → job backfill로 받기")
+                    _print_issues(r.issues, names)
+                    message = f"new={r.new_bars} fixed={r.fixed_bars} failed={len(r.failed)} calls={r.calls}"
+                    rc = 0 if not r.failed else 2
+                elif args.job == "regular-close":
+                    r = await run_regular_close(client, store, cfg, codes=codes, redo=args.redo)
+                    print(f"\n끝: 대상 {r.targets} · 처리 {r.done} · 이미 고침 {r.skipped_done} · "
+                          f"정규장 종가로 고친 봉 {r.fixed_bars} · 실패 {len(r.failed)} · 키움 호출 {r.calls}회 · "
+                          f"{r.seconds / 60:.1f}분")
+                    if r.adj_changed:
+                        print(f"수정주가가 바뀐 종목 {len(r.adj_changed)}개(손대지 않음): {', '.join(r.adj_changed[:30])}")
+                    _print_issues(r.issues, names)
+                    print("지표 다시 계산 중…", flush=True)
+                    done, _ = indicators.recompute_all(store, cfg)
+                    print(f"지표 다시 계산 {done}종목")
+                    message = f"fixed={r.fixed_bars} adj={len(r.adj_changed)} issues={len(r.issues)}"
+                    rc = 0 if not r.failed else 2
+                else:  # base-close
+                    r = await run_base_close(client, store, cfg)
+                    if r.nothing_today:
+                        print(f"아직 오늘({r.today}) 기준가가 없습니다(ka10095 일자: {r.not_today_dates}). "
+                              "아무것도 바꾸지 않았습니다. 09:00 뒤에 다시 실행하세요.")
+                        message, rc = "not today", 2
+                    else:
+                        print(f"끝: {r.prev_day} 종가를 기준가로 고침 {r.applied} · 이미 고침 {r.already} · "
+                              f"오늘 일자 아님 {r.not_today} · 마지막 봉이 {r.prev_day}가 아님 {len(r.last_bar_mismatch)} · "
+                              f"범위 밖 {len(r.issues)} · 키움 호출 {r.calls}회 · {r.seconds:.0f}초")
+                        if r.last_bar_mismatch:
+                            print(f"  마지막 봉이 {r.prev_day}가 아닌 종목(밤 job daily 확인): "
+                                  f"{', '.join(r.last_bar_mismatch[:20])}")
+                        _print_issues(r.issues, names)
+                        done, _ = indicators.recompute_all(store, cfg, r.changed or None, progress_every=0) \
+                            if r.changed else (0, 0)
+                        print(f"지표 다시 계산 {done}종목")
+                        for code in ("263860", "356680"):
+                            print("  " + indicators.chart1_line(store, cfg, code))
+                        message, rc = f"applied={r.applied} issues={len(r.issues)}", 0
+            status = "ok" if rc == 0 else "partial"
+            return rc
+        except ValueError as exc:
+            message = str(exc)
+            print(f"실패: {exc}")
+            return 1
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            status, message = "stopped", "사용자 중단"
+            print("\n중단: 끝난 종목은 저장됐습니다. 같은 명령으로 다시 실행하면 이어서 합니다.")
+            return 130
+        finally:
+            store.job_finish(run_id, status, message)
+
+
 def _mythemes(args) -> int:
     from pathlib import Path
 
     from goldkey.logic import my_theme_csv as mc
 
     cfg = load_config()
-    path = Path(args.path)
-    with Store(cfg.db_path) as store:
+    path = Path(args.path) if args.path else THEMES_DIR / "my_themes.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with Store.open(cfg) as store:
         if args.action == "export":
             rows = store.my_themes()
             path.write_text(mc.export(rows), encoding="utf-8-sig")   # 엑셀에서 바로 열리게 BOM
@@ -109,6 +202,7 @@ def _mythemes(args) -> int:
         rows, errors = mc.parse(mc.decode(path.read_bytes()), store.stock_names_kinds())
         pv = mc.preview(rows, errors, store.my_themes(), replace=args.replace)
         print(f"추가 {len(pv.add)}, 이미 있음(메모만 덮어씀) {len(pv.update)}, 오류 {len(pv.errors)}"
+              + (f", 테마 빈칸 건너뜀 {len(pv.skipped)}" if pv.skipped else "")
               + (" — 기존 사전을 모두 지우고 넣음" if args.replace else ""))
         for e in pv.errors:
             print(f"  {e.line}번째 줄: {e.reason}")
@@ -120,6 +214,61 @@ def _mythemes(args) -> int:
             return 1
         store.import_my_themes([(r.code, r.theme_name, r.action, r.memo) for r in rows], replace=args.replace)
         print(f"저장: {len(rows)}줄. 켜져 있는 앱은 [내 테마 사전]을 열었다 닫으면 다시 묶습니다.")
+    return 0
+
+
+def _themelinks(args) -> int:
+    from pathlib import Path
+
+    from goldkey.logic import my_theme_csv as mc
+    from goldkey.logic import theme_links_csv as lc
+
+    cfg = load_config()
+    path = Path(args.path) if args.path else THEMES_DIR / "theme_links.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with Store.open(cfg) as store:
+        if args.action == "export":
+            rows = store.theme_link_rows()
+            path.write_text(lc.export(rows), encoding="utf-8-sig")
+            print(f"내보냄: {path} ({len(rows)}줄)")
+            return 0
+        knames = [n for n, _ in store.theme_name_counts()]
+        if not knames:
+            print("테마 캐시가 비어 있습니다. 먼저 job themes를 돌리세요.")
+            return 1
+        rows, errors = lc.parse(mc.decode(path.read_bytes()), knames)
+        have = set() if args.replace else set(store.theme_links())
+        print(f"새로 {sum(r.kiwoom_name not in have for r in rows)}, 덮어씀 {sum(r.kiwoom_name in have for r in rows)}, "
+              f"오류 {len(errors)}" + (" — 기존 연결표를 모두 지우고 넣음" if args.replace else ""))
+        for e in errors:
+            print(f"  {e.line}번째 줄: {e.reason}")
+        if not rows:
+            print("넣을 줄이 없습니다.")
+            return 1
+        if not args.yes and input("저장할까요? [y/N] ").strip().lower() != "y":
+            print("취소했습니다.")
+            return 1
+        store.import_theme_links([(r.kiwoom_name, r.action, r.my_theme, r.memo) for r in rows], replace=args.replace)
+        print(f"저장: {len(rows)}줄.")
+    return 0
+
+
+def _unclassified(args) -> int:
+    from datetime import date
+
+    from goldkey.logic import my_theme_csv as mc
+    from goldkey.clock import now_kst
+    from goldkey.logic.session import session_at
+
+    cfg = load_config()
+    with Store.open(cfg) as store:
+        day = date.fromisoformat(args.date) if args.date else session_at(now_kst(), cfg.schedule, cfg.market.holidays).data_day
+        rows = store.classify_needed(day)
+        path = THEMES_DIR / f"unclassified_{day:%Y%m%d}.csv"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(mc.export_unclassified(rows), encoding="utf-8-sig")
+        print(f"{day} 분류 필요 {len(rows)}종목 → {path}")
+        print("테마 칸을 채운 뒤 'job mythemes import 경로'로 넣으세요(빈 줄은 건너뜀).")
     return 0
 
 
@@ -136,9 +285,24 @@ def main(argv: list[str] | None = None) -> int:
     bf.add_argument("--no-list", action="store_true", help="종목 목록(ka10099) 갱신 생략")
     jobs.add_parser("themes", help="키움 테마 캐시 다시 받기(ka90001 → ka90002, 장 전에 한 번)")
     sub.add_parser("run", help="주도센터 창 띄우기")
+    dj = jobs.add_parser("daily", help="밤 일봉 갱신: 새 봉 추가, 전날 종가를 정규장 종가로, 지표 계산(평일 20:10 뒤)")
+    dj.add_argument("--codes", help="쉼표로 구분한 종목코드만")
+    dj.add_argument("--redo", action="store_true", help="이미 채운 종목도 다시")
+    rc = jobs.add_parser("regular-close", help="한 번: 애프터마켓 시작일 이후 일봉 종가를 정규장 종가로 고침")
+    rc.add_argument("--codes", help="쉼표로 구분한 종목코드만")
+    rc.add_argument("--redo", action="store_true", help="이미 고친 종목도 다시")
+    jobs.add_parser("base-close", help="아침: 마지막 봉 종가를 ka10095 기준가(정규장 종가)로, 지표 계산")
+    tl = jobs.add_parser("themelinks", help="키움 테마 연결표 CSV(키움테마,내테마,동작,메모)")
+    tl.add_argument("action", choices=["import", "export"])
+    tl.add_argument("path", nargs="?", help="CSV 경로(기본 data/themes/theme_links.csv)")
+    tl.add_argument("--replace", action="store_true", help="가져오기 전에 기존 연결표를 모두 지움")
+    tl.add_argument("--yes", action="store_true", help="묻지 않고 저장")
+    uc = jobs.add_parser("unclassified", help="분류 필요 종목 CSV 내보내기(data/themes/unclassified_YYYYMMDD.csv)")
+    uc.add_argument("action", choices=["export"])
+    uc.add_argument("--date", help="YYYY-MM-DD (기본: 마지막 거래일)")
     mt = jobs.add_parser("mythemes", help="내 테마 사전 CSV 가져오기·내보내기(종목코드,테마,동작,메모)")
     mt.add_argument("action", choices=["import", "export"])
-    mt.add_argument("path", help="CSV 파일 경로")
+    mt.add_argument("path", nargs="?", help="CSV 파일 경로(기본 data/themes/my_themes.csv)")
     mt.add_argument("--replace", action="store_true", help="가져오기 전에 기존 사전을 모두 지움")
     mt.add_argument("--yes", action="store_true", help="미리보기 뒤 묻지 않고 바로 저장")
     ind = jobs.add_parser("indicators", help="저장된 일봉·월봉으로 고가 계단·chart_stats 다시 계산(키움 호출 없음)")
@@ -149,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "init-db":
             cfg = load_config()
-            with Store(cfg.db_path):
+            with Store.open(cfg):
                 print(f"스키마 준비 완료: {cfg.db_path}")
             return 0
         if args.cmd == "run":
@@ -157,6 +321,12 @@ def main(argv: list[str] | None = None) -> int:
             return run_app()
         if args.cmd == "job" and args.job == "themes":
             return asyncio.run(_themes())
+        if args.cmd == "job" and args.job in ("daily", "regular-close", "base-close"):
+            return asyncio.run(_close_job(args))
+        if args.cmd == "job" and args.job == "themelinks":
+            return _themelinks(args)
+        if args.cmd == "job" and args.job == "unclassified":
+            return _unclassified(args)
         if args.cmd == "job" and args.job == "mythemes":
             return _mythemes(args)
         if args.cmd == "job" and args.job == "indicators":

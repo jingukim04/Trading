@@ -18,7 +18,10 @@ def test_parse_header_names_actions_and_errors():
     rows, errs = mc.parse(text, STOCKS)
     assert [(r.code, r.theme_name, r.action, r.memo) for r in rows] == [
         ("005930", "반도체", "assign", "메모1"), ("000660", "HBM", "assign", ""), ("000660", "반도체_생산", "exclude", "")]
-    want = [(5, "이름 '동명'"), (6, "'없는종목'"), (7, "테마가 비어"), (8, "동작 '몰라'"), (9, "앞 줄과 같은")]
+    want = [(5, "이름 '동명'"), (6, "'없는종목'"), (7, "테마 칸이 비어"), (8, "동작 '몰라'"), (9, "앞 줄과 같은")]
+    assert [e.line for e in errs if e.skip] == [7]                  # 빈 테마는 오류가 아니라 건너뜀
+    pv = mc.preview(rows, errs, [], replace=False)
+    assert len(pv.errors) == 4 and [e.line for e in pv.skipped] == [7]
     assert [e.line for e in errs] == [w[0] for w in want]
     assert all(e.reason.startswith(w[1]) for e, w in zip(errs, want))
 
@@ -38,3 +41,11 @@ def test_preview_and_export_roundtrip():
     assert out == "종목코드,테마,동작,메모\n005930,반도체,빼기,m\n"
     back, _ = mc.parse(out, STOCKS)
     assert back[0].action == "exclude"
+
+
+def test_export_unclassified_then_import_skips_blank():
+    out = mc.export_unclassified([{"code": "005930", "name": "삼성전자", "best_rank": 2, "max_chg": -4.9,
+                                   "hint": "키움: 반도체_생산"}])
+    assert out.splitlines()[1] == "005930,,넣기,삼성전자 · 최고 2위 · 최고 -4.90% · 키움: 반도체_생산"
+    rows, errs = mc.parse(out, STOCKS)
+    assert rows == [] and [e.skip for e in errs] == [True]

@@ -141,3 +141,21 @@ def test_import_my_themes_add_and_replace():
     assert [(r["code"], r["memo"]) for r in s.my_themes()] == [("000001", "new"), ("000002", "m")]
     s.import_my_themes([("000003", "C", "exclude", "")], replace=True)
     assert [r["code"] for r in s.my_themes()] == ["000003"]
+
+
+def test_theme_links_and_classify_needed():
+    from datetime import date
+    s = make_store()
+    s.set_theme_link("반도체_생산", "link", "반도체")
+    s.set_theme_link("코스닥_라이징스타", "hide")
+    assert s.theme_links() == {"반도체_생산": ("link", "반도체"), "코스닥_라이징스타": ("hide", None)}
+    s.import_theme_links([("2차전지", "link", "배터리", "")], replace=True)
+    assert list(s.theme_links()) == ["2차전지"]
+    d = date(2026, 12, 4)
+    s.add_classify_needed(d, [("000001", "가", 5, 3.0, 100, "업종: IT"), ("000002", "나", 9, 1.0, 50, "")])
+    s.add_classify_needed(d, [("000001", "가", 3, 2.0, 120, "업종: IT")])
+    rows = s.classify_needed(d)
+    assert [(r["code"], r["best_rank"], r["max_chg"], r["value_krw"]) for r in rows] == [
+        ("000001", 3, 3.0, 120), ("000002", 9, 1.0, 50)]
+    s.add_my_theme("000001", "보안", "assign")
+    assert [r["code"] for r in s.classify_needed(d)] == ["000002"]

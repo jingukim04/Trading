@@ -11,12 +11,14 @@ from pathlib import Path
 
 from goldkey.clock import KST
 from goldkey.logic.bars import Bar
+from goldkey.logic.regular_close import AFTERMARKET_START, FixedBar, initial_src
 from goldkey.logic.highs import BreakEvent, LadderStep, RecentBreak
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 # 이미 만들어진 DB에 나중에 추가된 컬럼(CREATE TABLE IF NOT EXISTS는 컬럼을 더하지 않음)
 ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
+    "daily_bars": [("close_ext", "INTEGER"), ("close_src", "TEXT")],
     "chart_stats": [
         ("hist_days", "INTEGER"), ("brk_dt", "TEXT"), ("brk_close", "INTEGER"), ("brk_peak", "INTEGER"),
         ("brk_peak_dt", "TEXT"), ("brk_hold_price", "REAL"), ("brk_n_years", "INTEGER"),
@@ -91,8 +93,9 @@ class ChartStats:
 
 
 class Store:
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, *, aftermarket_start: date = AFTERMARKET_START) -> None:
         self.path = Path(path)
+        self.aftermarket_start = aftermarket_start
         if str(path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(path))
@@ -102,6 +105,11 @@ class Store:
             self.conn.execute("PRAGMA journal_mode = WAL")
             self.conn.execute("PRAGMA synchronous = NORMAL")
         self.init_schema()
+
+    @classmethod
+    def open(cls, cfg) -> "Store":
+        """config의 DB 경로·애프터마켓 시작일로 연다."""
+        return cls(cfg.db_path, aftermarket_start=cfg.backfill.aftermarket_start)
 
     def close(self) -> None:
         self.conn.close()
@@ -114,12 +122,24 @@ class Store:
 
     def init_schema(self) -> None:
         self.conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        added: set[tuple[str, str]] = set()
         for table, cols in ADDED_COLUMNS.items():
             have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             for name, typ in cols:
                 if name not in have:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+                    added.add((table, name))
+        if ("daily_bars", "close_ext") in added:
+            self.fill_close_meta()
         self.conn.commit()
+
+    def fill_close_meta(self) -> int:
+        """close_ext가 빈 일봉을 채운다: close_ext = close, close_src = 9/14 전 regular / 그 뒤 ext.
+        (열을 처음 추가할 때 한 번. 다시 불러도 빈 줄만 채우므로 결과가 같다.)"""
+        cur = self.conn.execute(
+            "UPDATE daily_bars SET close_ext = close, close_src = CASE WHEN dt < ? THEN 'regular' ELSE 'ext' END "
+            "WHERE close_ext IS NULL", (self.aftermarket_start.isoformat(),))
+        return cur.rowcount
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -175,14 +195,44 @@ class Store:
     def _bar_tuple(code: str, b: Bar) -> tuple:
         return (code, b.date.isoformat(), b.open, b.high, b.low, b.close, b.volume, b.value_krw)
 
-    def replace_daily(self, code: str, bars: Iterable[Bar], conn: sqlite3.Connection | None = None) -> int:
-        """한 종목 일봉을 통째로 바꾼다(수정주가가 바뀌면 과거 값도 달라지므로)."""
-        data = [self._bar_tuple(code, b) for b in bars]
+    def _daily_tuple(self, code: str, b: Bar | FixedBar) -> tuple:
+        if isinstance(b, FixedBar):
+            bar, ext, src = b.bar, b.close_ext, b.close_src
+        else:
+            bar, ext, src = b, b.close, initial_src(b.date, self.aftermarket_start)
+        return self._bar_tuple(code, bar) + (ext, src)
+
+    _DAILY_INSERT = ("INSERT INTO daily_bars (code, dt, open, high, low, close, volume, value_krw, close_ext, close_src) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+
+    def replace_daily(self, code: str, bars: Iterable[Bar | FixedBar], conn: sqlite3.Connection | None = None) -> int:
+        """한 종목 일봉을 통째로 바꾼다(수정주가가 바뀌면 과거 값도 달라지므로).
+        Bar로 주면 close_ext = close, close_src는 날짜로(9/14 전 regular, 뒤 ext)."""
+        data = [self._daily_tuple(code, b) for b in bars]
         c = conn or self.conn
         c.execute("DELETE FROM daily_bars WHERE code = ?", (code,))
-        c.executemany("INSERT INTO daily_bars (code, dt, open, high, low, close, volume, value_krw) "
-                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", data)
+        c.executemany(self._DAILY_INSERT, data)
         return len(data)
+
+    def insert_new_daily(self, code: str, bars: Iterable[Bar | FixedBar], conn: sqlite3.Connection | None = None) -> int:
+        """DB에 없는 날짜만 넣는다(옛 봉은 그대로)."""
+        c = conn or self.conn
+        before = c.total_changes
+        c.executemany(self._DAILY_INSERT.replace("INSERT", "INSERT OR IGNORE", 1),
+                      [self._daily_tuple(code, b) for b in bars])
+        return c.total_changes - before
+
+    def daily_close_meta(self, code: str) -> dict[date, tuple[int | None, int | None, str | None, int | None, int | None]]:
+        """날짜 → (close, close_ext, close_src, low, high)."""
+        return {date.fromisoformat(r["dt"]): (r["close"], r["close_ext"], r["close_src"], r["low"], r["high"])
+                for r in self.conn.execute("SELECT dt, close, close_ext, close_src, low, high FROM daily_bars "
+                                           "WHERE code = ?", (code,))}
+
+    def set_daily_close(self, code: str, d: date, close: int, src: str,
+                        conn: sqlite3.Connection | None = None) -> None:
+        """판정용 종가만 바꾼다(close_ext는 그대로)."""
+        (conn or self.conn).execute("UPDATE daily_bars SET close = ?, close_src = ? WHERE code = ? AND dt = ?",
+                                    (close, src, code, d.isoformat()))
 
     def replace_monthly(self, code: str, bars: Iterable[Bar], conn: sqlite3.Connection | None = None) -> int:
         data = [self._bar_tuple(code, b) for b in bars]
@@ -314,6 +364,64 @@ class Store:
     def stock_names_kinds(self) -> dict[str, tuple[str, str]]:
         return {r["code"]: (r["name"], r["kind"]) for r in self.conn.execute("SELECT code, name, kind FROM stocks")}
 
+    # ------------------------------------------------------------ 키움 테마 연결표
+    def set_theme_link(self, kiwoom_name: str, action: str, my_theme: str | None = None, memo: str = "") -> None:
+        if action not in ("link", "hide"):
+            raise ValueError("action은 link 또는 hide")
+        if action == "link" and not (my_theme or "").strip():
+            raise ValueError("연결할 내 테마가 비어 있음")
+        with self.transaction() as c:
+            c.execute("INSERT INTO theme_links (kiwoom_name, action, my_theme, memo, updated_at) VALUES (?, ?, ?, ?, ?) "
+                      "ON CONFLICT(kiwoom_name) DO UPDATE SET action = excluded.action, my_theme = excluded.my_theme, "
+                      "memo = excluded.memo, updated_at = excluded.updated_at",
+                      (kiwoom_name.strip(), action, (my_theme or "").strip() or None, memo, now_iso()))
+
+    def delete_theme_link(self, kiwoom_name: str) -> None:
+        with self.transaction() as c:
+            c.execute("DELETE FROM theme_links WHERE kiwoom_name = ?", (kiwoom_name,))
+
+    def theme_links(self) -> dict[str, tuple[str, str | None]]:
+        """키움 테마명 → (link|hide, 내 테마)."""
+        return {r["kiwoom_name"]: (r["action"], r["my_theme"])
+                for r in self.conn.execute("SELECT kiwoom_name, action, my_theme FROM theme_links")}
+
+    def theme_link_rows(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT kiwoom_name, action, my_theme, memo, updated_at FROM theme_links ORDER BY kiwoom_name")]
+
+    def import_theme_links(self, rows: list[tuple[str, str, str | None, str]], *, replace: bool = False) -> None:
+        with self.transaction() as c:
+            if replace:
+                c.execute("DELETE FROM theme_links")
+            c.executemany("INSERT INTO theme_links (kiwoom_name, action, my_theme, memo, updated_at) "
+                          "VALUES (?, ?, ?, ?, ?) ON CONFLICT(kiwoom_name) DO UPDATE SET action = excluded.action, "
+                          "my_theme = excluded.my_theme, memo = excluded.memo, updated_at = excluded.updated_at",
+                          [(k, a, m, memo, now_iso()) for k, a, m, memo in rows])
+
+    def theme_name_counts(self) -> list[tuple[str, int]]:
+        return [(r["name"], r["n"]) for r in self.conn.execute(
+            "SELECT t.name, COUNT(m.code) AS n FROM themes t LEFT JOIN theme_members m USING (theme_cd) "
+            "GROUP BY t.theme_cd ORDER BY t.name")]
+
+    # ------------------------------------------------------------ 분류 필요
+    def add_classify_needed(self, dt: date, rows: list[tuple[str, str, int, float | None, int | None, str]]) -> None:
+        """(code, name, rank, chg, value_krw, hint). 같은 날 같은 종목은 최고 순위·최고 등락률로 갱신."""
+        with self.transaction() as c:
+            c.executemany(
+                "INSERT INTO classify_needed (dt, code, name, first_seen, best_rank, max_chg, value_krw, hint) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(dt, code) DO UPDATE SET "
+                "best_rank = MIN(best_rank, excluded.best_rank), "
+                "max_chg = MAX(COALESCE(max_chg, excluded.max_chg), COALESCE(excluded.max_chg, max_chg)), "
+                "value_krw = MAX(COALESCE(value_krw, 0), COALESCE(excluded.value_krw, 0)), hint = excluded.hint",
+                [(dt.isoformat(), code, name, now_iso(), rank, chg, val, hint) for code, name, rank, chg, val, hint in rows])
+
+    def classify_needed(self, dt: date, *, exclude_classified: bool = True) -> list[dict]:
+        """그날 쌓인 분류 필요 종목(순위순). exclude_classified면 이미 내 테마(assign)가 생긴 종목은 뺀다."""
+        sql = "SELECT * FROM classify_needed WHERE dt = ?"
+        if exclude_classified:
+            sql += " AND code NOT IN (SELECT code FROM my_theme_dict WHERE action = 'assign')"
+        return [dict(r) for r in self.conn.execute(sql + " ORDER BY best_rank, code", (dt.isoformat(),))]
+
     def delete_my_theme(self, row_id: int) -> None:
         with self.transaction() as c:
             c.execute("DELETE FROM my_theme_dict WHERE id = ?", (row_id,))
@@ -331,6 +439,25 @@ class Store:
         """종목코드 → 업종명(stocks.up_name). 업종 카드용."""
         return {r["code"]: r["up_name"] for r in self.conn.execute(
             "SELECT code, up_name FROM stocks WHERE up_name IS NOT NULL AND up_name != ''")}
+
+    def top_value_bars(self, day: date, n: int) -> tuple[date | None, list[dict]]:
+        """day 또는 그 전 마지막 일봉 날짜의 보통주 거래대금 상위 n개(전일 종가 포함). 장 전 순위가 빈 값일 때 쓴다."""
+        row = self.conn.execute("SELECT MAX(dt) FROM daily_bars WHERE dt <= ?", (day.isoformat(),)).fetchone()
+        if not row or not row[0]:
+            return None, []
+        dt = row[0]
+        rows = self.conn.execute(
+            "SELECT d.code, s.name, d.open, d.close, d.value_krw, "
+            "(SELECT p.close FROM daily_bars p WHERE p.code = d.code AND p.dt < d.dt ORDER BY p.dt DESC LIMIT 1) AS prev "
+            "FROM daily_bars d JOIN stocks s USING (code) WHERE d.dt = ? AND s.kind = 'common' "
+            "ORDER BY d.value_krw DESC LIMIT ?", (dt, n)).fetchall()
+        return date.fromisoformat(dt), [dict(r) for r in rows]
+
+    def purge_empty_classify_needed(self) -> int:
+        """장 전 빈 순위(값이 모두 0)로 잘못 쌓인 분류 필요 줄을 지운다."""
+        with self.transaction() as c:
+            return c.execute("DELETE FROM classify_needed WHERE COALESCE(value_krw, 0) = 0 "
+                             "AND COALESCE(max_chg, 0) = 0").rowcount
 
     def stock_kinds(self) -> dict[str, str]:
         return {r["code"]: r["kind"] for r in self.conn.execute("SELECT code, kind FROM stocks")}

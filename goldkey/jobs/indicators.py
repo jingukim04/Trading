@@ -83,3 +83,26 @@ def recompute_all(store: Store, cfg: Config, codes: Iterable[str] | None = None,
         if progress_every and i % progress_every == 0:
             print(f"[{i}/{len(targets)}] 계산 중… {time.monotonic() - started:.0f}초", flush=True)
     return done, skipped
+
+
+def chart1_line(store: Store, cfg: Config, code: str) -> str:
+    """마지막 종가를 다음 거래일 현재가로 넣어 본 차트① 판정 한 줄(check_highs와 같은 방식)."""
+    from goldkey.logic import highs
+
+    stock = store.stock(code)
+    stats = store.chart_stats(code)
+    daily = store.daily(code)
+    if stats is None or not daily:
+        return f"{code} {stock.name if stock else ''}: 일봉 없음"
+    tb = cfg.three_beat
+    last = daily[-1]
+    m2 = highs.M2(stats.m2, stats.m2_dt, stats.m2_days) if stats.m2 else None
+    st = highs.evaluate(last.close, m2, store.ladder(code), last.date, tb.near_ratio,
+                        history_days=stats.hist_days or len(daily), min_history_days=tb.min_history_days,
+                        recent_break=stats.recent_break())
+    src = store.daily_close_meta(code).get(last.date, (None, None, None))[2]
+    rb = stats.recent_break()
+    brk = (f" · 최근 돌파 첫 {rb.first.dt:%m/%d}(옛 고점 {rb.first.old_peak:,}) 마지막 {rb.last_dt:%m/%d} {rb.count}회"
+           if rb else " · 최근 10일 종가 돌파 없음")
+    return (f"{code} {stock.name if stock else ''}: {last.date:%m/%d} 종가 {last.close:,}({src}) "
+            f"M2 {stats.m2:,} → {st.state or '탈락'} {st.label if st.state else ''}{brk}")

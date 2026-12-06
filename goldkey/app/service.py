@@ -26,7 +26,7 @@ from goldkey.kiwoom.realtime import IndexTick, RealtimeClient, Tick
 from goldkey.kiwoom.rest import sector_investors, sector_price, trade_value_top, watch_info
 from goldkey.logic import badges
 from goldkey.logic.session import DailyOnce, Session, session_at
-from goldkey.logic.themes import AlertGate, Board, MyThemeRule, Quote, build_board, changes
+from goldkey.logic.themes import AlertGate, Board, MyThemeRule, Quote, build_board, changes, my_theme_names, resolve
 
 log = logging.getLogger("goldkey.service")
 
@@ -35,6 +35,18 @@ INDEX_NAMES = {"001": "코스피", "101": "코스닥"}
 Emit = Callable[[Snapshot], None]
 Alert = Callable[[str, str, str], None]          # (제목, 내용, 소리 종류)
 RealtimeFactory = Callable[..., RealtimeClient]
+
+
+def kki_rule(ld) -> str:
+    return f"최근 {ld.kki_days}거래일 안 거래대금 {ld.kki_value_krw / 1e8:,.0f}억 이상 +{ld.kki_chg:g}% 이상"
+
+
+def rank_usable(rows, top: int) -> bool:
+    """ka10032 응답을 쓸 수 있는지. 장 전에는 오늘 날짜로 값이 모두 0인 행을 준다(2026-12-07 07:35 실측)."""
+    head = [r for r in rows if r.code][:top]
+    if not head or sum(r.value_krw or 0 for r in rows) == 0:
+        return False
+    return any((r.value_krw or 0) > 0 or (r.price or 0) > 0 and (r.change_rate or 0) != 0 for r in head)
 
 
 class MarketService:
@@ -55,7 +67,9 @@ class MarketService:
         self.stock_themes: dict[str, list[str]] = {}
         self.theme_names: dict[str, str] = {}
         self.rules: list[MyThemeRule] = []
+        self.links: dict[str, tuple[str, str | None]] = {}
         self.kki: dict[str, date] = {}
+        self.data_src, self.data_src_day = "rank", None
         self.updated_at: datetime | None = None
         self.notice = ""
         self.rt: RealtimeClient | None = None
@@ -87,7 +101,10 @@ class MarketService:
             flows=tuple(self.flows[m] for m in ("KOSPI", "KOSDAQ") if m in self.flows),
             kki=self.kki, gaps=gaps, updated_at=self.updated_at, realtime=self.rt_status,
             realtime_msg=self.rt_msg, theme_cache_dt=self.store.themes_updated(), notice=self.notice,
-            theme_names=self.theme_names, stock_themes=self.stock_themes)
+            theme_names=self.theme_names, stock_themes=self.stock_themes,
+            kki_rule=kki_rule(self.cfg.leader), data_src=self.data_src, data_src_day=self.data_src_day,
+            unclassified=tuple(self.unclassified_rows(s.data_day)),
+            my_themes=tuple(sorted(my_theme_names(self.rules, self.links))), links=dict(self.links))
 
     def publish(self) -> None:
         self._emit(self.snapshot())
@@ -98,6 +115,9 @@ class MarketService:
 
     # ------------------------------------------------------------ 준비
     def load_static(self) -> None:
+        n = self.store.purge_empty_classify_needed()
+        if n:
+            log.info("빈 순위로 쌓인 분류 필요 %d줄 지움", n)
         self.kinds = self.store.stock_kinds()
         self.sectors = self.store.stock_sectors()
         self.stock_themes = self.store.stock_themes()
@@ -107,6 +127,30 @@ class MarketService:
 
     def reload_rules(self) -> None:
         self.rules = [MyThemeRule(r["code"], r["theme_name"], r["action"]) for r in self.store.my_themes()]
+        self.links = self.store.theme_links()
+
+    # ------------------------------------------------------------ 분류 필요
+    def _hint(self, code: str) -> str:
+        ks = [self.theme_names.get(k, k) for k in self.stock_themes.get(code, [])]
+        if ks:
+            return "키움: " + ", ".join(ks[:3])
+        sec = self.sectors.get(code)
+        return f"업종: {sec}" if sec else ""
+
+    def _resolve_source(self, code: str) -> str:
+        return resolve(code, self.stock_themes.get(code, []), self.theme_names, self.rules, links=self.links,
+                       theme_source=self.cfg.leader.theme_source, sector=self.sectors.get(code) or None,
+                       sector_cards=self.cfg.leader.sector_cards)[1]
+
+    def record_unclassified(self, day: date | None = None) -> None:
+        """지금 거래대금 상위 중 내 테마가 없는 종목을 그날(기본 data_day) 분류 필요 목록에 쌓는다."""
+        rows = [(m.quote.code, m.quote.name, m.rank, m.quote.change_rate, m.quote.value_krw, self._hint(m.quote.code))
+                for m in self.board.unclassified]
+        if rows:
+            self.store.add_classify_needed(day or self.session().data_day, rows)
+
+    def unclassified_rows(self, day: date) -> list[dict]:
+        return [r for r in self.store.classify_needed(day) if self._resolve_source(r["code"]) not in ("my", "linked")]
 
     async def prepare(self) -> None:
         from goldkey.jobs.backfill import refresh_stock_list
@@ -132,6 +176,13 @@ class MarketService:
             return sum(1 for c in codes if self.kinds.get(c, "common") == "common") >= ld.rank_top
 
         rows = await trade_value_top(self.client, max_pages=ld.rank_max_pages, enough=enough)
+        if not rank_usable(rows, ld.rank_top):
+            if self.session().live:
+                log.warning("ka10032 값이 모두 0: 이번 회차 건너뜀")     # 직전 화면 유지, 분류 필요·알림 없음
+            else:
+                self.load_rank_from_db()
+            return
+        self.data_src, self.data_src_day = "rank", None
         order, fresh = [], {}
         for r in rows:
             if not r.code or r.code in fresh:
@@ -153,9 +204,28 @@ class MarketService:
             except KiwoomError as exc:
                 log.warning("ka10095 실패: %s", exc)
         self._rebuild(alert=True)
+        self.record_unclassified()
         self.updated_at = self._now()
         if self.rt is not None:
             await self.rt.set_subscriptions(self._wanted_stocks(), ["001", "101"])
+
+    def load_rank_from_db(self) -> None:
+        """장 전·장 마감 모드에서 순위가 빈 값이면 마지막 거래일 일봉 DB로 상위를 만든다.
+        분류 필요는 그 일봉 날짜(마지막 거래일)로 쌓고, 알림은 내지 않는다."""
+        ld = self.cfg.leader
+        day, rows = self.store.top_value_bars(self.session().data_day, ld.rank_top)
+        order, fresh = [], {}
+        for r in rows:
+            prev, close = r["prev"], r["close"]
+            rate = round((close / prev - 1) * 100, 2) if prev and close is not None else None
+            fresh[r["code"]] = Quote(r["code"], r["name"], close, rate, r["value_krw"], open=r["open"], base_price=prev)
+            order.append(r["code"])
+        self.quotes, self.order = fresh, order
+        self.data_src, self.data_src_day = "db", day
+        self._rebuild(alert=False)
+        if day is not None:
+            self.record_unclassified(day)
+        self.updated_at = self._now()
 
     async def poll_indices(self) -> None:
         for code in ("001", "101"):
@@ -232,7 +302,7 @@ class MarketService:
         quotes = [self.quotes[c] for c in self.order if c in self.quotes]
         new = build_board(quotes, kinds=self.kinds, stock_themes=self.stock_themes,
                           theme_names=self.theme_names, rules=self.rules, cfg=self.cfg.leader,
-                          sectors=self.sectors)
+                          sectors=self.sectors, links=self.links)
         if alert or self.session().live:
             for ch in changes(self.board if self.board.top else None, new):
                 if self._gate.allow(ch.key, self._mono()):

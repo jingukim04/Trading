@@ -45,7 +45,7 @@ class MarketWorker(QThread):
 
     async def _main(self) -> None:
         creds = load_kiwoom_credentials()
-        with Store(self.cfg.db_path) as store:
+        with Store.open(self.cfg) as store:
             async with KiwoomClient(creds, self.cfg.kiwoom, exchange=self.cfg.exchange) as client:
                 svc = MarketService(client, store, self.cfg, emit=self._emit, alert=self.alert.emit)
                 self._service = svc

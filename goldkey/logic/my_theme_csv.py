@@ -11,7 +11,7 @@ from __future__ import annotations
 import csv
 import io
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 ACTIONS = {"넣기": "assign", "assign": "assign", "": "assign", "빼기": "exclude", "exclude": "exclude"}
 ACTION_KO = {"assign": "넣기", "exclude": "빼기"}
@@ -31,6 +31,7 @@ class Row:
 class RowError:
     line: int
     reason: str
+    skip: bool = False      # 오류가 아니라 건너뜀(예: 분류 필요 CSV에서 테마 칸을 아직 안 채운 줄)
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class Preview:
     add: list[Row]        # 새 규칙
     update: list[Row]     # 같은 규칙이 있음(메모만 바뀜 또는 그대로)
     errors: list[RowError]
+    skipped: list[RowError] = field(default_factory=list)   # 테마 칸이 빈 줄(건너뜀)
 
 
 def decode(raw: bytes) -> str:
@@ -67,7 +69,7 @@ def parse(text: str, stocks: Mapping[str, tuple[str, str]]) -> tuple[list[Row], 
             errors.append(RowError(i, "종목코드(또는 종목명)가 비어 있음"))
             continue
         if not theme:
-            errors.append(RowError(i, "테마가 비어 있음"))
+            errors.append(RowError(i, "테마 칸이 비어 있어 건너뜀", skip=True))
             continue
         action = ACTIONS.get(act.lower())
         if action is None:
@@ -97,7 +99,7 @@ def preview(rows: list[Row], errors: list[RowError], existing: Iterable[Mapping]
     have = set() if replace else {(e["code"], e["theme_name"], e["action"]) for e in existing}
     add = [r for r in rows if (r.code, r.theme_name, r.action) not in have]
     upd = [r for r in rows if (r.code, r.theme_name, r.action) in have]
-    return Preview(add, upd, errors)
+    return Preview(add, upd, [e for e in errors if not e.skip], [e for e in errors if e.skip])
 
 
 def export(existing: Iterable[Mapping]) -> str:
@@ -106,4 +108,17 @@ def export(existing: Iterable[Mapping]) -> str:
     w.writerow(HEADER)
     for e in existing:
         w.writerow([e["code"], e["theme_name"], ACTION_KO[e["action"]], e.get("memo") or ""])
+    return buf.getvalue()
+
+
+def export_unclassified(rows: Iterable[Mapping]) -> str:
+    """분류 필요 종목을 가져오기 형식으로(테마 칸은 비움, 메모에 참고 정보)."""
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(HEADER)
+    for r in rows:
+        chg = r.get("max_chg")
+        memo = " · ".join(x for x in (r.get("name") or "", f"최고 {r.get('best_rank')}위",
+                                      f"최고 {chg:+.2f}%" if chg is not None else "", r.get("hint") or "") if x)
+        w.writerow([r["code"], "", "넣기", memo])
     return buf.getvalue()

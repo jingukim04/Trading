@@ -83,3 +83,41 @@ def test_sector_card_badge_and_csv_import_dialog(app, tmp_path):
                                confirm=lambda m: seen.append(m) or True)
         assert "추가 1" in seen[0] and "3번째 줄" in seen[0]
         assert dlg.table.rowCount() == 1 and dlg.changed
+
+
+def test_unclassified_tab_kiwoom_badge_and_link_tab(app, tmp_path):
+    from dataclasses import replace
+
+    from goldkey.db.store import Store
+    from goldkey.ui.main_window import MainWindow
+    from goldkey.ui.theme_dict_dialog import ThemeDictDialog
+    cfg = Config(kiwoom=KiwoomConfig(), db_path=tmp_path / "m.db")
+    w = MainWindow(cfg, ui_state_path=tmp_path / "ui.json", start_worker=False)
+    snap = replace(snapshot(), unclassified=({"code": "000009", "name": "무테마", "best_rank": 4, "max_chg": 9.0,
+                                              "value_krw": 10**10, "hint": "업종: 화학"},))
+    w.on_snapshot(snap)
+    assert w.side.tabText(1) == "분류 필요 (1)" and w.unclassified.table.item(0, 1).text() == "무테마 000009"
+    card = w.cards.cards["T1"]
+    assert "키움" in card.title.text()                               # 연결 안 된 키움 테마 = 보조
+    out = tmp_path / "u.csv"
+    w.export_unclassified(out)
+    assert out.read_text(encoding="utf-8-sig").splitlines()[1].startswith("000009,,넣기,무테마")
+    w.close()
+    with Store(":memory:") as s:
+        s.conn.execute("INSERT INTO themes (theme_cd, name, stock_cnt, updated_dt) VALUES ('1', '반도체', 1, '2026-12-06')")
+        dlg = ThemeDictDialog(s, {})
+        assert dlg.tabs.count() == 2 and dlg.links_table.rowCount() == 1
+        assert dlg.import_links_text("반도체,반도체주,연결,\n", replace=False, confirm=lambda m: True)
+        assert dlg.links_table.item(0, 2).text() == "→ 반도체주"
+        dlg.close()
+
+
+def test_db_source_guide_text(app, tmp_path):
+    from dataclasses import replace
+
+    from goldkey.ui.main_window import MainWindow
+    cfg = Config(kiwoom=KiwoomConfig(), db_path=tmp_path / "m.db")
+    w = MainWindow(cfg, ui_state_path=tmp_path / "ui.json", start_worker=False)
+    w.on_snapshot(replace(snapshot(), data_src="db", data_src_day=date(2026, 12, 4)))
+    assert "마지막 거래일(12/4) · DB 기준" in w.guide.text()
+    w.close()

@@ -41,13 +41,15 @@ leader:                           # 주도센터(spec.md 4장)
   leading_cnt: 3                  #   이 개수 이상이면 주도
   min_card_members: 1             # 카드로 보일 최소 종목 수
   kki_value_krw: 100000000000     # 끼: 거래대금 1,000억 원 이상이면서
-  kki_chg: 10.0                   #   종가 +10% 이상 오른 날이
+  kki_chg: 29.0                   #   종가 +29% 이상 오른 날이(2026-12-07 사용자 결정, 상한가 수준)
   kki_days: 250                   #   최근 250거래일 안에 있음
   gap_min_chg: 2.0                # 갭 관찰: 시가가 전일 종가보다 2% 이상 높게 출발
   gap_watch_min: 60               #   장 시작 후 60분 동안 배지 표시
   alert_cooldown_sec: 60          # 같은 알림을 다시 내지 않는 시간
   sector_cards: true              # 키움 테마·내 사전 테마가 없는 후보는 '업종: OOO' 카드로 보임(stocks.up_name)
   sector_can_lead: false          # 업종 카드도 주도 판정·알림에 넣을지. 업종은 단위가 커서(IT 서비스 258종목) 기본 끔
+  theme_source: my_first          # 테마 기준. my_first: 내 테마 → 내 테마에 연결된 키움 테마 → 연결 안 된 키움 테마 → 업종 → 없음
+                                  #           my_only: 내 테마와 연결된 키움 테마만 쓰고 나머지는 업종 또는 테마 없음
 
 schedule:
   premarket_open: "08:00"
@@ -79,3 +81,5 @@ backfill:
   bar_complete_after: "20:10"     # 평일 이 시각 전이면 오늘 일봉은 덜 끝난 값이라 저장하지 않음
                                   # (애프터마켓이 20:00까지. ka10095 체결시간이 19:59:59로 나옴, 2026-12-06 확인)
   max_consecutive_errors: 5       # 연속으로 이만큼 실패하면 멈춤(키·네트워크 문제로 보고)
+  aftermarket_start: "2026-09-14" # KRX 애프터마켓 시작일. 이날부터 ka10081 종가는 20시 체결가라
+                                  # 판정용 종가(close)는 정규장 종가로 고친다(원래 값은 close_ext)
