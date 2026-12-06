@@ -1,7 +1,8 @@
 # 모든 기준값은 여기서 바꾼다. 항목 설명은 docs/design.md 6장.
 
-# 거래소 구분: KRX 또는 SOR(통합). 모든 시세 호출(ka10032, ka90001, ka90002, ka10081, ka10001, 0B)에 똑같이 적용.
-# scripts/check_kiwoom.py 결과를 영웅문 거래대금 상위 화면과 비교해 확정한다.
+# 거래소 구분: 모든 시세 호출(ka10032, ka90001, ka90002, ka10081, ka10095, ka10001, 0B)에 똑같이 적용.
+# KRX로 확정(2026-12-06). 통합(SOR)은 NXT(2025년 3월 시작) 전후로 일봉 기준이 바뀌고
+# 08:00 프리마켓 시가와 NXT 거래량이 섞여서 쓰지 않는다. 자세한 이유는 docs/design.md 0장.
 exchange: KRX
 
 kiwoom:
@@ -12,3 +13,4 @@ kiwoom:
   token_refresh_before_min: 60    # 만료 몇 분 전에 토큰을 새로 받을지
   timeout_sec: 10
   max_pages: 10                   # 연속조회 기본 최대 쪽 수
+  watch_batch: 100                # ka10095에 한 번에 묶는 종목 수. 최대 100(101개부터 return_code 5, 2026-12-06 확인)

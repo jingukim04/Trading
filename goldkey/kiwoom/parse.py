@@ -71,6 +71,12 @@ def hundred_million_to_won(value: object) -> int | None:
     return None if n is None else n * HUNDRED_MILLION
 
 
+def thousand_to_unit(value: object) -> int | None:
+    """천주·천원 단위 → 1 단위. '5,846,279'(천주) → 5,846,279,000."""
+    n = to_int(value)
+    return None if n is None else n * 1000
+
+
 def base_code(code: object) -> str:
     """'005930_AL' → '005930'. 응답 종목코드에서 거래소 접미사를 뗀다."""
     s = str(code or "").strip()

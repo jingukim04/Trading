@@ -32,6 +32,7 @@ class KiwoomConfig:
     token_refresh_before_min: int = 60
     timeout_sec: float = 10.0
     max_pages: int = 10
+    watch_batch: int = 100
 
 
 @dataclass(frozen=True)
@@ -64,9 +65,12 @@ def load_config(path: Path | None = None) -> Config:
         token_refresh_before_min=int(k.get("token_refresh_before_min", 60)),
         timeout_sec=float(k.get("timeout_sec", 10)),
         max_pages=int(k.get("max_pages", 10)),
+        watch_batch=int(k.get("watch_batch", 100)),
     )
     if kiwoom.min_interval_sec < 0.25:
         raise ConfigError("kiwoom.min_interval_sec는 0.25초보다 작을 수 없습니다(CLAUDE.md 규칙).")
+    if not 1 <= kiwoom.watch_batch <= 100:
+        raise ConfigError("kiwoom.watch_batch는 1~100(ka10095 한 번 최대 100종목).")
     return Config(exchange=exchange, kiwoom=kiwoom)
 
 

@@ -1,6 +1,7 @@
 import pytest
 
-from goldkey.kiwoom.parse import base_code, hundred_million_to_won, million_to_won, price, to_float, to_int
+from goldkey.kiwoom.parse import (base_code, hundred_million_to_won, million_to_won, price, thousand_to_unit,
+                                  to_float, to_int)
 
 
 @pytest.mark.parametrize("raw, expected", [
@@ -48,6 +49,7 @@ def test_price_drops_direction_sign():
 def test_units():
     assert million_to_won("5308092") == 5_308_092_000_000
     assert hundred_million_to_won("-65670") == -6_567_000_000_000
+    assert thousand_to_unit("5,846,279") == 5_846_279_000
 
 
 def test_base_code():

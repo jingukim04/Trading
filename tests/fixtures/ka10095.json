@@ -1,0 +1,4 @@
+{"atn_stk_infr": [
+  {"stk_cd": "005930", "stk_nm": "삼성전자", "cur_prc": "+156600", "base_pric": "121700", "pred_pre": "+34900", "pred_pre_sig": "2", "flu_rt": "+28.68", "trde_qty": "118636", "trde_prica": "14889", "cntr_qty": "-1", "cntr_str": "172.01", "sel_bid": "+156700", "buy_bid": "+156600", "upl_pric": "+158200", "lst_pric": "-85200", "open_pric": "121700", "high_pric": "+158200", "low_pric": "-85200", "close_pric": "+156600", "cntr_tm": "163713", "dt": "20241128"},
+  {"stk_cd": "000660_AL", "stk_nm": "SK하이닉스", "cur_prc": "-500000", "base_pric": "512000", "pred_pre": "-12000", "pred_pre_sig": "5", "flu_rt": "-2.34", "trde_qty": "3000000", "trde_prica": "1500000", "cntr_str": "88.10", "upl_pric": "+665000", "lst_pric": "-359000", "open_pric": "+513000", "high_pric": "+515000", "low_pric": "-498000", "close_pric": "-500000", "cntr_tm": "153000", "dt": "20241128"}
+], "return_code": 0, "return_msg": "정상적으로 처리되었습니다"}

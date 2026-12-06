@@ -18,6 +18,7 @@ from goldkey.kiwoom.client import KiwoomClient
 from goldkey.kiwoom.parse import (
     base_code,
     hundred_million_to_won,
+    thousand_to_unit,
     million_to_won,
     price,
     text,
@@ -385,8 +386,8 @@ class StockInfo:
     settle_month: str
     face_value: int | None              # 액면가(원)
     capital_krw: int | None             # 자본금(원) ← 억원
-    listed_shares_raw: int | None       # 상장주식. 명세 단위 '천원'이 의심스러워 변환하지 않음(실제 응답 확인 필요)
-    float_shares: int | None            # 유통주식(주)
+    listed_shares: int | None           # 상장주식(주) ← 실제 응답 천주 단위(명세 '천원'은 오기, 2026-12-06 확인)
+    float_shares: int | None            # 유통주식(주) ← 실제 응답 천주 단위(명세 '1주'와 다름, 2026-12-06 확인)
     float_rate: float | None            # 유통비율(%)
     market_cap_krw: int | None          # 시가총액(원) ← 억원
     credit_rate: float | None           # 신용비율(%)
@@ -424,8 +425,9 @@ class StockInfo:
 async def stock_info(client: KiwoomClient, code: str) -> StockInfo:
     """주식기본정보요청(ka10001).
 
-    주의: 명세의 응답 예시는 필드 값이 한 칸씩 밀려 있다. 필드 이름과 단위는 명세 표를 따랐고,
-    실제 값은 scripts/check_kiwoom.py 등으로 영웅문과 비교해 확인해야 한다.
+    명세의 응답 예시는 필드 값이 한 칸씩 밀려 있지만, 실제 응답(2026-12-06, scripts/check_stock_info.py)은
+    명세 표의 필드 이름과 맞았다. 단위는 상장주식·유통주식만 명세와 달리 천주였다.
+    매출·영업이익·순이익은 억원, 최근 사업연도 값이다.
     재무 값(매출·영업이익·순이익)은 한 해치만 있어 2년 연속 적자 판단에는 DART를 쓴다.
     """
     if not code:
@@ -438,8 +440,8 @@ async def stock_info(client: KiwoomClient, code: str) -> StockInfo:
         settle_month=text(r.get("setl_mm")),
         face_value=price(r.get("fav")),
         capital_krw=hundred_million_to_won(r.get("cap")),
-        listed_shares_raw=to_int(r.get("flo_stk")),
-        float_shares=to_int(r.get("dstr_stk")),
+        listed_shares=thousand_to_unit(r.get("flo_stk")),
+        float_shares=thousand_to_unit(r.get("dstr_stk")),
         float_rate=to_float(r.get("dstr_rt")),
         market_cap_krw=hundred_million_to_won(r.get("mac")),
         credit_rate=to_float(r.get("crd_rt")),
@@ -473,3 +475,66 @@ async def stock_info(client: KiwoomClient, code: str) -> StockInfo:
         lower_limit=price(r.get("lst_pric")),
         base_price=price(r.get("base_pric")),
     )
+
+
+# ---------------------------------------------------------------- ka10095 지정종목 정보(여러 종목)
+WATCH_MAX = 100  # 2026-12-06 확인: 101개부터 return_code 5 "허용된 요청 개수를 초과[1634]"
+
+
+@dataclass(frozen=True)
+class WatchRow:
+    code: str
+    name: str
+    date: date | None            # 일자
+    time: str                    # 체결시간 HHmmss
+    price: int | None            # 현재가
+    base_price: int | None       # 기준가(전일 종가)
+    change: int | None           # 전일대비(부호 유지)
+    change_sign: str
+    change_rate: float | None
+    open: int | None
+    high: int | None
+    low: int | None
+    close: int | None            # 종가
+    volume: int | None           # 거래량(주)
+    value_krw: int | None        # 거래대금(원) ← 명세 단위 백만원
+    strength: float | None       # 체결강도(%)
+    upper_limit: int | None
+    lower_limit: int | None
+
+
+async def watch_info(client: KiwoomClient, codes: list[str]) -> list[WatchRow]:
+    """지정종목 정보요청(ka10095). 종목코드를 '|'로 묶어 한 번에 조회한다.
+
+    한 번에 최대 100종목(명세에는 없음, scripts/check_watch.py로 확인). 묶음 크기는
+    config(kiwoom.watch_batch)를 쓰고, 이 함수를 부르는 쪽에서 나눠 부른다.
+    """
+    if not codes:
+        return []
+    if len(codes) > WATCH_MAX:
+        raise ValueError(f"ka10095는 한 번에 최대 {WATCH_MAX}종목(받은 수 {len(codes)}). 나눠서 부르세요.")
+    body = {"stk_cd": "|".join(client.stock_code(c) for c in codes)}
+    pages = await client.call("ka10095", body)
+    return [
+        WatchRow(
+            code=base_code(r.get("stk_cd")),
+            name=text(r.get("stk_nm")),
+            date=_to_date(r.get("dt")),
+            time=text(r.get("cntr_tm")),
+            price=price(r.get("cur_prc")),
+            base_price=price(r.get("base_pric")),
+            change=to_int(r.get("pred_pre")),
+            change_sign=text(r.get("pred_pre_sig")),
+            change_rate=to_float(r.get("flu_rt")),
+            open=price(r.get("open_pric")),
+            high=price(r.get("high_pric")),
+            low=price(r.get("low_pric")),
+            close=price(r.get("close_pric")),
+            volume=to_int(r.get("trde_qty")),
+            value_krw=million_to_won(r.get("trde_prica")),
+            strength=to_float(r.get("cntr_str")),
+            upper_limit=price(r.get("upl_pric")),
+            lower_limit=price(r.get("lst_pric")),
+        )
+        for r in _records(pages, "atn_stk_infr", ())
+    ]

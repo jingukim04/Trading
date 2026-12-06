@@ -149,6 +149,8 @@ async def test_stock_info(client, server):
     assert info.high_250_gap_rate == -21.06 and info.low_250_date == date(2024, 11, 14)
     assert info.eps == 4612.0 and info.bps == -75300.0 and info.per == 15.2
     assert info.foreign_exhaust_rate == 50.12 and info.float_rate == 82.6
+    # 상장주식·유통주식은 실제 응답이 천주 단위(명세와 다름)
+    assert info.listed_shares == 5_969_783_000 and info.float_shares == 4_930_000_000
 
 
 async def test_list_items_as_arrays_are_mapped_by_field_order(client, server):
@@ -157,3 +159,42 @@ async def test_list_items_as_arrays_are_mapped_by_field_order(client, server):
     ]})
     rows = await rest.investor_trade_top(client)
     assert (rows[0].code, rows[0].net) == ("005930", 20 * 1_000_000)
+
+
+async def test_watch_info_joins_codes_with_pipe(client, server):
+    server.add("ka10095", load_fixture("ka10095"))
+    rows = await rest.watch_info(client, ["005930", "000660"])
+
+    req = server.calls("ka10095")[0]
+    assert req["path"] == "/api/dostk/stkinfo"
+    assert req["body"] == {"stk_cd": "005930|000660"}
+    a, b = rows
+    assert (a.code, a.price, a.base_price, a.change, a.change_rate) == ("005930", 156600, 121700, 34900, 28.68)
+    assert (a.open, a.high, a.low, a.close) == (121700, 158200, 85200, 156600)
+    assert a.volume == 118636 and a.value_krw == 14889 * 1_000_000
+    assert a.date == date(2024, 11, 28) and a.time == "163713" and a.strength == 172.01
+    assert (b.code, b.price, b.change) == ("000660", 500000, -12000)
+
+
+async def test_watch_info_sor_suffix_and_empty(server, fake_time):
+    c = make_client(server, fake_time, exchange="SOR")
+    assert await rest.watch_info(c, []) == []
+    server.add("ka10095", load_fixture("ka10095"))
+    await rest.watch_info(c, ["005930", "000660"])
+    assert server.calls("ka10095")[0]["body"] == {"stk_cd": "005930_AL|000660_AL"}
+    await c.aclose()
+
+
+def test_config_watch_batch_loaded_and_limited(tmp_path):
+    from goldkey.config import CONFIG_PATH, ConfigError, load_config
+    assert load_config(CONFIG_PATH).kiwoom.watch_batch == 100
+    bad = tmp_path / "config.yaml"
+    bad.write_text("exchange: KRX\nkiwoom:\n  watch_batch: 101\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(bad)
+
+
+async def test_watch_info_rejects_more_than_100(client, server):
+    with pytest.raises(ValueError):
+        await rest.watch_info(client, [f"{i:06d}" for i in range(101)])
+    assert server.requests == []
