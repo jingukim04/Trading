@@ -110,7 +110,7 @@ Trading/
 | monthly_bars | code, dt, open, high, low, close, volume, value_krw | PK(code, dt). 상장 이후 전체 |
 | high_ladder | code, level_price, last_dt, source(D 일봉 / M 월봉) | PK(code, level_price). 오늘에서 거꾸로 본 '누적 최고가 계단'. 현재가 P 이상인 가장 가까운 계단의 last_dt로 N년 계산, P가 맨 위 계단보다 높으면 역사적 신고가 |
 | chart_stats | code, calc_dt, prev_close, m2, m2_dt, m2_days, near_price(=m2×0.95), ath, ath_dt(상장 이후 최고가), gc_sum_short(직전 4일 종가 합), gc_sum_long(직전 19일 종가 합), gc_price(장중 교차 임계가), gc_prev_below(어제 5일선≤20일선), gc_recent_dt(어제·그제 교차일), vol_avg20, hist_days(완성된 일봉 수), brk_dt·brk_close(최근 돌파 기간 안 첫 돌파일과 종가), brk_peak·brk_peak_dt(그 돌파의 옛 고점), brk_hold_price(유지선 = 옛 고점×0.95), brk_n_years·brk_is_ath(돌파 당시 등급, 기간 안 최고), brk_last_dt, brk_count, kki(0/1), kki_dt, updated_at | PK code. 밤에 계산, 장중엔 읽기만. kki는 주도센터 단계에서 채움. 나중에 더한 컬럼은 Store가 기존 DB에 ALTER TABLE로 넣는다 |
-| candidate_pool | trade_dt, code, reason(near_m2/gc_near/theme/condition), priority | PK(trade_dt, code). 밤에 다음 거래일용으로 만듦 |
+| candidate_pool | trade_dt, code, reason(near_m2/hold/gc_near/theme/condition), priority | PK(trade_dt, code). 밤에 다음 거래일용으로 만듦. hold = 차트① 돌파 유지 종목(chart_stats.brk_dt 있음), 항상 넣는다. 차트① 순서는 `highs.sort_key` |
 
 역사적 신고가 기준: **역사적 신고가는 키움 월봉이 있는 1985년 1월 이후 기준이다.** ka10083 월봉은 1985-01보다 오래된 자료를 주지 않아서(삼성전자·현대차 확인, 2026-12-06), 1985년 전에 상장한 종목은 1985년 이후 최고가를 넘으면 '역사적 신고가'로 표시된다. N년 신고가의 N도 1985년 이후 안에서만 센다.
 
@@ -138,6 +138,7 @@ Trading/
 장중에는 현재가 P를 오늘 종가로 본다. 오늘 5일선 > 20일선 ⇔ (S4+P)/5 > (S19+P)/20 ⇔ P > (S19 − 4·S4)/3 = gc_price (S4=직전 4일 종가 합, S19=직전 19일 종가 합). 따라서
 - gc_recent_dt가 있으면(어제·그제 교차): P > gc_price일 때만 통과(조건 2).
 - gc_recent_dt가 없고 어제 5일선 ≤ 20일선: P > gc_price이면 오늘 교차로 통과.
+- 화면 표시: gc_price가 0 이하(음수)이면 5일선이 이미 충분히 위에 있어 어떤 가격이어도 5일선 > 20일선이다. 경계 금액 대신 **'이미 위(어떤 가격이어도 5일선 > 20일선)'**로 보여 준다(`golden_cross.threshold_text`). 이때도 교차가 최근 3거래일 안에 없으면 골든크로스는 '아님'이다(예: 2026-12-04 지니언스 경계 −21,033원).
 
 ### 2.3 재무
 | 테이블 | 컬럼 | 키·비고 |
@@ -206,7 +207,9 @@ Trading/
    - 7장 1·2번 확인 결과 이 방식 그대로 쓴다(묶음 최대 100개, 장 마감 후 ka10095 값 = ka10081 일봉). `nightly.daily_source: daily_chart`(ka10081 개별 조회, 약 11분)는 예비로만 둔다.
 2. 월초 첫 거래일이면 ka10083 월봉 갱신(해당 월만).
 3. 지표 미리 계산: high_ladder, chart_stats(M2, 근접가, 일봉 이력, 최근 돌파 요약·유지선, 교차 임계가, 20일 평균 거래량, 끼). 같은 계산을 `uv run python -m goldkey job indicators [--codes …]`로 키움 호출 없이 다시 돌릴 수 있다(2,570종목 약 5초).
-4. 다음 거래일 후보 풀: 재무 통과 ∩ (종가 ≥ M2×0.85 또는 교차 임계가 ≤ 종가×1.10 또는 최근 3일 교차) + 최근 5일 주도 테마 구성종목. 상한 config(기본 400).
+4. 다음 거래일 후보 풀: 재무 통과 ∩ (종가 ≥ M2×0.85 또는 **돌파 유지(brk_dt 있음, reason=hold)** 또는 교차 임계가 ≤ 종가×1.10 또는 최근 3일 교차) + 최근 5일 주도 테마 구성종목. 상한 config(기본 400).
+   - **7단계 메모**: 돌파 유지 종목은 M2(= 돌파 뒤 고가)의 90%보다 아래일 수 있다(2026-12-04 안랩 종가 166,400 = M2의 82%, 유지선 130,435). M2 비율로만 고르면 빠져서 실시간 구독에서도 빠지므로, hold는 M2 비율과 상관없이 반드시 넣고 상한에 걸려도 먼저 남긴다.
+   - 풀 안 차트① 정렬과 구독 우선순위의 차트① 부분은 `highs.sort_key`를 쓴다(역사적 > N년 > 근접, 같은 등급이면 오늘 돌파 > 돌파 유지 > 근접).
 5. 뉴스 21일 지난 것 삭제, 3년 넘은 일봉 삭제, VACUUM은 주 1회.
 6. 재무 갱신(`job finance`): 주 1회(일요일) 또는 장중 정기공시(사업·반기·분기보고서, 감사보고서) 발견 종목만.
 

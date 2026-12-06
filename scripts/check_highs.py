@@ -78,7 +78,7 @@ def main(codes: list[str]) -> int:
                 print(f"  다음 거래일 차트① (현재가 = 마지막 종가 {won(last.close)})  "
                       f"{status.label or '해당 없음'} (M2 대비 {pct:+.1f}%)")
             print(f"  골든크로스     {'통과' if gc_ok else '아님' if gc_ok is False else '자료 부족'}"
-                  f"  (다음 거래일 5일선>20일선 경계 {won(stats.gc_price)})")
+                  f"  (다음 거래일 5일선>20일선 경계: {golden_cross.threshold_text(stats.gc_price)})")
             ratio = f"{vol.ratio:.2f}배" if vol.ratio is not None else "-"
             print(f"  거래량 조건    {'통과' if vol.passed else '아님'}  (20일 평균 대비 {ratio}, "
                   f"거래대금 {last.value_krw / 100_000_000:,.0f}억)" if last.value_krw is not None else "")

@@ -85,6 +85,20 @@ def prepare(prior: list[Bar], short: int = 5, long: int = 20, within: int = 3) -
     )
 
 
+def always_above(threshold: float | None) -> bool:
+    """경계가 0 이하이면 어떤 가격(1원 이상)이어도 오늘 단기선 > 장기선이다(화면에 '이미 위'로 표시)."""
+    return threshold is not None and threshold <= 0
+
+
+def threshold_text(threshold: float | None) -> str:
+    """화면 표시용 경계 문구."""
+    if threshold is None:
+        return "자료 부족"
+    if always_above(threshold):
+        return "이미 위(어떤 가격이어도 5일선 > 20일선)"
+    return f"{threshold:,.0f}원 초과"
+
+
 def is_above(prep: CrossPrep, price: int) -> bool:
     """현재가를 오늘 종가로 볼 때 오늘 단기선 > 장기선."""
     return price * (prep.long - prep.short) > prep.short * prep.sum_long - prep.long * prep.sum_short

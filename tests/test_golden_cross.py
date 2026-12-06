@@ -115,3 +115,14 @@ def test_needs_21_bars_including_today():
     assert gc.passes_on_close(bars_from_closes([100] * 15 + [90] * 5)) is None
     assert gc.passes_on_close(bars_from_closes([100] * 15 + [90] * 5 + [200])) is True   # 21개째 교차
     assert gc.passes_on_close(bars_from_closes([100] * 15 + [90] * 5 + [91])) is False
+
+
+def test_threshold_text_negative_means_already_above():
+    assert gc.always_above(-21033.3) and gc.always_above(0)
+    assert not gc.always_above(0.5) and not gc.always_above(None)
+    assert gc.threshold_text(-21033.3) == "이미 위(어떤 가격이어도 5일선 > 20일선)"
+    assert gc.threshold_text(173233.4) == "173,233원 초과"
+    assert gc.threshold_text(None) == "자료 부족"
+    # 경계가 음수인 실제 모양: 최근 종가가 크게 올라 S19 < 4·S4
+    prep = gc.prepare(bars_from_closes([100] * 15 + [300] * 5))
+    assert prep.threshold < 0 and gc.is_above(prep, 1)
