@@ -68,3 +68,37 @@ def test_job_runs():
     s.job_finish(rid, "ok", "done=1")
     r = s.conn.execute("SELECT * FROM job_runs").fetchone()
     assert (r["status"], r["message"]) == ("ok", "done=1") and r["finished_at"]
+
+
+def test_chart_stats_break_fields_round_trip():
+    s = make_store()
+    st = ChartStats("263860", date(2026, 12, 4), 54800, 62400, date(2026, 12, 4), 490, 59280.0, 62400,
+                    date(2026, 12, 4), 1, 2, 3.0, True, None, 1000.0, hist_days=729,
+                    brk_dt=date(2026, 11, 30), brk_close=46000, brk_peak=45400, brk_peak_dt=date(2026, 11, 25),
+                    brk_hold_price=43130.0, brk_n_years=None, brk_is_ath=True, brk_last_dt=date(2026, 12, 4),
+                    brk_count=3)
+    s.save_chart_stats(st)
+    got = s.chart_stats("263860")
+    assert got == st
+    rb = got.recent_break()
+    assert rb.first.old_peak == 45400 and rb.count == 3 and rb.best_is_ath and rb.hold_price(0.95) == 43130
+
+
+def test_old_db_gets_new_columns(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE chart_stats (code TEXT PRIMARY KEY, calc_dt TEXT NOT NULL, prev_close INTEGER, "
+              "m2 INTEGER, m2_dt TEXT, m2_days INTEGER, near_price REAL, ath INTEGER, ath_dt TEXT, "
+              "gc_sum_short INTEGER, gc_sum_long INTEGER, gc_price REAL, gc_prev_below INTEGER, "
+              "gc_recent_dt TEXT, vol_avg20 REAL, kki INTEGER, kki_dt TEXT, updated_at TEXT NOT NULL)")
+    c.execute("INSERT INTO chart_stats (code, calc_dt, m2, updated_at) VALUES ('005930', '2026-12-04', 1, 'x')")
+    c.commit()
+    c.close()
+    with Store(path) as s:
+        cols = {r["name"] for r in s.conn.execute("PRAGMA table_info(chart_stats)")}
+        assert {"hist_days", "brk_dt", "brk_hold_price", "brk_count"} <= cols
+        old = s.chart_stats("005930")
+        assert old.m2 == 1 and old.hist_days is None and old.recent_break() is None
+    with Store(path):   # 두 번 열어도 문제없음
+        pass

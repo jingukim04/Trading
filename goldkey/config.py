@@ -40,6 +40,8 @@ class KiwoomConfig:
 class ThreeBeatConfig:
     m2_days: int = 490
     near_ratio: float = 0.95
+    min_history_days: int = 490
+    recent_break_days: int = 10
     gc_short: int = 5
     gc_long: int = 20
     gc_within: int = 3
@@ -104,6 +106,8 @@ def load_config(path: Path | None = None) -> Config:
     three_beat = ThreeBeatConfig(
         m2_days=int(t.get("m2_days", 490)),
         near_ratio=float(t.get("near_ratio", 0.95)),
+        min_history_days=int(t.get("min_history_days", 490)),
+        recent_break_days=int(t.get("recent_break_days", 10)),
         gc_short=int(t.get("gc_short", 5)),
         gc_long=int(t.get("gc_long", 20)),
         gc_within=int(t.get("gc_within", 3)),
@@ -113,6 +117,8 @@ def load_config(path: Path | None = None) -> Config:
     )
     if not 1 <= three_beat.gc_short < three_beat.gc_long:
         raise ConfigError("three_beat.gc_short는 1 이상이고 gc_long보다 작아야 합니다.")
+    if three_beat.min_history_days < 1 or three_beat.recent_break_days < 1:
+        raise ConfigError("three_beat.min_history_days와 recent_break_days는 1 이상.")
     if three_beat.gc_within < 1:
         raise ConfigError("three_beat.gc_within는 1 이상.")
 

@@ -1,16 +1,23 @@
-"""저장된 일봉·월봉으로 고가 계단과 chart_stats를 계산한다(백필 끝, 밤 작업에서 공통으로 씀)."""
+"""저장된 일봉·월봉으로 고가 계단과 chart_stats를 계산한다(백필 끝, 밤 작업, `job indicators`에서 공통으로 씀)."""
 
 from __future__ import annotations
 
-from goldkey.config import ThreeBeatConfig
-from goldkey.db.store import ChartStats
+import time
+from collections.abc import Iterable
+
+from goldkey.config import Config, ThreeBeatConfig
+from goldkey.db.store import ChartStats, Store
 from goldkey.logic import golden_cross, highs, volume
 from goldkey.logic.bars import Bar, sort_asc
 
 
 def compute(code: str, daily: list[Bar], monthly: list[Bar],
             cfg: ThreeBeatConfig) -> tuple[ChartStats | None, list[highs.LadderStep]]:
-    """daily는 완성된 일봉만(오늘 장중 봉 제외). 다음 거래일 장중 판정에 쓸 값을 만든다."""
+    """daily는 완성된 일봉만(오늘 장중 봉 제외). 다음 거래일 장중 판정에 쓸 값을 만든다.
+
+    최근 돌파는 마지막 완성 봉을 포함한 (recent_break_days − 1)개 봉에서 찾는다.
+    다음 거래일(장중)까지 치면 '오늘 포함 최근 recent_break_days거래일'이 된다.
+    """
     d = sort_asc(daily)
     ladder = highs.build_ladder(d, monthly)
     if not d:
@@ -20,6 +27,7 @@ def compute(code: str, daily: list[Bar], monthly: list[Bar],
     ath = highs.all_time_high(ladder)
     prep = golden_cross.prepare(d, cfg.gc_short, cfg.gc_long, cfg.gc_within)
     avg = volume.avg_volume(d, cfg.vol_avg_days)
+    rb = highs.summarize_breaks(highs.find_breaks(d, monthly, cfg.m2_days, cfg.recent_break_days - 1))
 
     stats = ChartStats(
         code=code,
@@ -37,5 +45,37 @@ def compute(code: str, daily: list[Bar], monthly: list[Bar],
         gc_prev_below=prep.prev_below if prep else None,
         gc_recent_dt=prep.recent_cross_dt if prep else None,
         vol_avg20=avg,
+        hist_days=len(d),
+        brk_dt=rb.first.dt if rb else None,
+        brk_close=rb.first.close if rb else None,
+        brk_peak=rb.first.old_peak if rb else None,
+        brk_peak_dt=rb.first.old_peak_dt if rb else None,
+        brk_hold_price=rb.hold_price(cfg.near_ratio) if rb else None,
+        brk_n_years=rb.best_n_years if rb else None,
+        brk_is_ath=rb.best_is_ath if rb else None,
+        brk_last_dt=rb.last_dt if rb else None,
+        brk_count=rb.count if rb else None,
     )
     return stats, ladder
+
+
+def recompute_all(store: Store, cfg: Config, codes: Iterable[str] | None = None, *,
+                  progress_every: int = 250) -> tuple[int, int]:
+    """키움을 부르지 않고 저장된 봉으로 high_ladder·chart_stats를 다시 만든다. (계산한 수, 봉이 없어 건너뛴 수)"""
+    targets = list(codes) if codes else [s.code for s in store.universe()]
+    done = skipped = 0
+    started = time.monotonic()
+    for i, code in enumerate(targets, start=1):
+        daily = store.daily(code)
+        if not daily:
+            skipped += 1
+            continue
+        stats, ladder = compute(code, daily, store.monthly(code), cfg.three_beat)
+        with store.transaction() as conn:
+            store.replace_ladder(code, ladder, conn)
+            if stats is not None:
+                store.save_chart_stats(stats, conn)
+        done += 1
+        if progress_every and i % progress_every == 0:
+            print(f"[{i}/{len(targets)}] 계산 중… {time.monotonic() - started:.0f}초", flush=True)
+    return done, skipped

@@ -2,6 +2,7 @@
 
   uv run python -m goldkey init-db
   uv run python -m goldkey job backfill [--limit N] [--codes 005930,000660] [--redo] [--no-list]
+  uv run python -m goldkey job indicators [--codes 005930,000660]   # 키움 호출 없이 지표만 다시 계산
 """
 
 from __future__ import annotations
@@ -50,6 +51,26 @@ async def _backfill(args: argparse.Namespace) -> int:
             store.job_finish(run_id, status, message)
 
 
+def _indicators(args: argparse.Namespace) -> int:
+    import time
+
+    from goldkey.jobs.indicators import recompute_all
+
+    cfg = load_config()
+    codes = [c.strip() for c in args.codes.split(",") if c.strip()] if args.codes else None
+    with Store(cfg.db_path) as store:
+        run_id = store.job_start("indicators")
+        started = time.monotonic()
+        try:
+            done, skipped = recompute_all(store, cfg, codes)
+        except BaseException as exc:
+            store.job_finish(run_id, "failed", str(exc))
+            raise
+        store.job_finish(run_id, "ok", f"done={done} skipped={skipped}")
+    print(f"끝: 계산 {done}종목, 일봉 없어 건너뜀 {skipped}종목, {time.monotonic() - started:.0f}초 (키움 호출 없음)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="goldkey")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -61,6 +82,8 @@ def main(argv: list[str] | None = None) -> int:
     bf.add_argument("--codes", help="쉼표로 구분한 종목코드만 받기")
     bf.add_argument("--redo", action="store_true", help="이미 받은 종목도 다시 받기")
     bf.add_argument("--no-list", action="store_true", help="종목 목록(ka10099) 갱신 생략")
+    ind = jobs.add_parser("indicators", help="저장된 일봉·월봉으로 고가 계단·chart_stats 다시 계산(키움 호출 없음)")
+    ind.add_argument("--codes", help="쉼표로 구분한 종목코드만")
     args = parser.parse_args(argv)
 
     _setup_logging()
@@ -70,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
             with Store(cfg.db_path):
                 print(f"스키마 준비 완료: {cfg.db_path}")
             return 0
+        if args.cmd == "job" and args.job == "indicators":
+            return _indicators(args)
         if args.cmd == "job" and args.job == "backfill":
             try:
                 return asyncio.run(_backfill(args))

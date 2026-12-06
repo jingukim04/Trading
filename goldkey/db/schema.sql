@@ -73,6 +73,16 @@ CREATE TABLE IF NOT EXISTS chart_stats (
     gc_prev_below   INTEGER,                  -- 어제 단기선 ≤ 장기선
     gc_recent_dt    TEXT,                     -- 어제·그제 교차일
     vol_avg20       REAL,
+    hist_days       INTEGER,                  -- 완성된 일봉 수(min_history_days 미만이면 차트① 탈락)
+    brk_dt          TEXT,                     -- 최근 돌파 기간 안 첫 돌파일(종가 > 그날 기준 직전 490거래일 고가)
+    brk_close       INTEGER,                  -- 그날 종가
+    brk_peak        INTEGER,                  -- 그 돌파의 옛 고점
+    brk_peak_dt     TEXT,
+    brk_hold_price  REAL,                     -- 유지선 = brk_peak × near_ratio
+    brk_n_years     INTEGER,                  -- 돌파 당시 등급(기간 안 최고). 역사적이면 NULL
+    brk_is_ath      INTEGER,
+    brk_last_dt     TEXT,                     -- 기간 안 마지막 돌파일
+    brk_count       INTEGER,                  -- 기간 안 돌파 횟수
     kki             INTEGER,                  -- 다음 단계(주도센터)에서 채움
     kki_dt          TEXT,
     updated_at      TEXT NOT NULL

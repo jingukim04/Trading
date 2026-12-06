@@ -81,6 +81,7 @@ async def test_backfill_filters_universe_saves_and_resumes(server, fake_time, st
     assert st.calc_dt == daily[-1].date and st.m2 == max(b.high for b in daily)
     assert st.ath == 9000 and st.ath_dt == date(2015, 6, 1)
     assert st.gc_sum_long is not None and st.vol_avg20 == 1000
+    assert st.hist_days == 30 and st.brk_dt is None        # 30개 < 490 → 돌파 계산 안 함
     assert store.ladder("005930")[-1].source == "M"
 
     # 다시 실행하면 모두 건너뜀(키움 일봉 호출 없음)
@@ -153,6 +154,13 @@ def test_default_cutoff_is_after_aftermarket():
     from goldkey.config import BackfillConfig, load_config
     assert BackfillConfig().bar_complete_after == time(20, 10)
     assert load_config().backfill.bar_complete_after == time(20, 10)
+
+
+def test_chart1_config_defaults():
+    from goldkey.config import ThreeBeatConfig, load_config
+    tb = load_config().three_beat
+    assert (tb.min_history_days, tb.recent_break_days) == (490, 10)
+    assert (ThreeBeatConfig().min_history_days, ThreeBeatConfig().recent_break_days) == (490, 10)
 
 
 def test_years_before_leap_day():

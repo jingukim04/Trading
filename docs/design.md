@@ -109,14 +109,31 @@ Trading/
 | daily_bars | code, dt, open, high, low, close, volume, value_krw, adj_flag | PK(code, dt). 3년치(약 740거래일) 유지, 오래된 것 삭제 |
 | monthly_bars | code, dt, open, high, low, close, volume, value_krw | PK(code, dt). 상장 이후 전체 |
 | high_ladder | code, level_price, last_dt, source(D 일봉 / M 월봉) | PK(code, level_price). 오늘에서 거꾸로 본 '누적 최고가 계단'. 현재가 P 이상인 가장 가까운 계단의 last_dt로 N년 계산, P가 맨 위 계단보다 높으면 역사적 신고가 |
-| chart_stats | code, calc_dt, prev_close, m2, m2_dt, m2_days, near_price(=m2×0.95), ath, ath_dt(상장 이후 최고가), gc_sum_short(직전 4일 종가 합), gc_sum_long(직전 19일 종가 합), gc_price(장중 교차 임계가), gc_prev_below(어제 5일선≤20일선), gc_recent_dt(어제·그제 교차일), vol_avg20, kki(0/1), kki_dt, updated_at | PK code. 밤에 계산, 장중엔 읽기만. kki는 주도센터 단계에서 채움 |
+| chart_stats | code, calc_dt, prev_close, m2, m2_dt, m2_days, near_price(=m2×0.95), ath, ath_dt(상장 이후 최고가), gc_sum_short(직전 4일 종가 합), gc_sum_long(직전 19일 종가 합), gc_price(장중 교차 임계가), gc_prev_below(어제 5일선≤20일선), gc_recent_dt(어제·그제 교차일), vol_avg20, hist_days(완성된 일봉 수), brk_dt·brk_close(최근 돌파 기간 안 첫 돌파일과 종가), brk_peak·brk_peak_dt(그 돌파의 옛 고점), brk_hold_price(유지선 = 옛 고점×0.95), brk_n_years·brk_is_ath(돌파 당시 등급, 기간 안 최고), brk_last_dt, brk_count, kki(0/1), kki_dt, updated_at | PK code. 밤에 계산, 장중엔 읽기만. kki는 주도센터 단계에서 채움. 나중에 더한 컬럼은 Store가 기존 DB에 ALTER TABLE로 넣는다 |
 | candidate_pool | trade_dt, code, reason(near_m2/gc_near/theme/condition), priority | PK(trade_dt, code). 밤에 다음 거래일용으로 만듦 |
 
 역사적 신고가 기준: **역사적 신고가는 키움 월봉이 있는 1985년 1월 이후 기준이다.** ka10083 월봉은 1985-01보다 오래된 자료를 주지 않아서(삼성전자·현대차 확인, 2026-12-06), 1985년 전에 상장한 종목은 1985년 이후 최고가를 넘으면 '역사적 신고가'로 표시된다. N년 신고가의 N도 1985년 이후 안에서만 센다.
 
+차트① 판정(logic/highs.py `evaluate`, 위에서부터 먼저 맞는 것):
+1. **상장 2년 미만**(`short`, 탈락): 완성된 일봉 수(hist_days, 오늘 장중 봉 제외) < `three_beat.min_history_days`(490). 이 구간에서는 돌파일도 생기지 않는다. 예: 950260(상장 75일)은 M2의 95% 이상이어도 탈락.
+2. **오늘 돌파**(`break`): 현재가 > M2. N년·역사적 신고가는 고가 계단으로.
+3. **돌파 유지**(`hold`): 오늘 포함 최근 `three_beat.recent_break_days`(10)거래일 안에 돌파일이 있고, 현재가 ≥ brk_hold_price. 돌파일 = 그날 종가 > 그날 기준 직전 490거래일 고가 최고값(옛 고점). 밤에는 마지막 완성 봉을 포함한 9개 봉에서 찾는다(다음 거래일까지 10거래일).
+   - 기간 안 돌파가 여러 번이면 **첫 돌파**를 대표로 쓴다. 연속 상승에서는 둘째 날부터의 옛 고점이 그냥 전날 고가라서, 실제로 뚫은 저항은 첫 돌파의 옛 고점이다. 첫 돌파의 옛 고점이 가장 낮으므로 '그중 하나라도 유지'와 같다. 표시 등급은 기간 안 돌파 중 가장 높은 것.
+   - 돌파 당시 등급은 돌파일 이전 봉(일봉, 그 앞은 월봉)만으로 센다.
+   - 예(2026-12-04 종가 → 다음 거래일): 지니언스 돌파 3번(11/30·12/3·12/4) → 첫 돌파 11/30, 옛 고점 45,400(11/25), 유지선 43,130, 역사적 신고가 유지. 엑스게이트 12/4 돌파, 옛 고점 30,550(2026-05-27), 유지선 29,022.5. 둘 다 M2(=12/4 고가)의 95%엔 못 미쳐 이 규칙이 없으면 빠진다.
+4. **근접**(`near`): 현재가 ≥ M2 × 0.95. 돌파 유지와 함께 맞으면 돌파 유지로 표시.
+
+표시 순서(`highs.sort_key`, 3박자 리스트에서는 점수 다음 기준):
+1. 등급: 역사적 신고가 > N년 신고가(N 큰 순) > 근접. 돌파 유지는 돌파 당시 등급.
+2. 같은 등급이면 오늘 돌파 > 돌파 유지 > 근접.
+3. 오늘 돌파·근접은 현재가/M2 큰 순, 돌파 유지는 마지막 돌파일이 최근인 순 → 현재가/옛 고점 큰 순.
+
+화면 태그 예: `역사적 신고가 유지 · 12/4 돌파 · 옛 고점 30,550(26-05-27) · 유지선 29,023`, `신고가 근접 · M2 62,400(12/4) 대비 −3.2%`.
+
 골든크로스 통과 조건(두 가지를 모두 만족):
 1. 최근 3거래일(오늘 포함) 안에 5일선이 20일선을 아래에서 위로 넘은 날이 있다(전날 5일선 ≤ 20일선, 그날 5일선 > 20일선).
 2. 지금도 5일선 > 20일선이다. 교차 뒤 다시 내려간 종목은 탈락.
+3. 일봉이 오늘 포함 21개 이상일 때만 판정한다(어제·오늘 모두 20일선이 있어야 교차를 볼 수 있음). 오늘을 뺀 봉이 20개 미만이면 gc_* 값은 비어 있고 골든크로스는 판정하지 않는다.
 
 장중에는 현재가 P를 오늘 종가로 본다. 오늘 5일선 > 20일선 ⇔ (S4+P)/5 > (S19+P)/20 ⇔ P > (S19 − 4·S4)/3 = gc_price (S4=직전 4일 종가 합, S19=직전 19일 종가 합). 따라서
 - gc_recent_dt가 있으면(어제·그제 교차): P > gc_price일 때만 통과(조건 2).
@@ -135,7 +152,7 @@ Trading/
 | intraday_snapshots | ts, rank, theme_key, theme_name, member_cnt, up5_cnt, value_sum_krw, leader_code, leader_chg, is_leading | PK(ts, rank). 10분마다(하루 약 40건 × 상위 테마) |
 | daily_themes | trade_dt, rank, theme_key, theme_name, member_cnt, up5_cnt, value_sum_krw, leader_code, leader_chg, leader_value_krw, is_leading, is_estimated | PK(trade_dt, theme_key). 15:40 저장, 추정분은 is_estimated=1 |
 | daily_stocks | trade_dt, code, chg_pct, value_krw, theme_key, tags(대장/끼/3박자/신고가/골든크로스, 쉼표 구분), is_estimated | PK(trade_dt, code) |
-| beat_results | trade_dt, code, score, c1(near/break/NULL), n_years, is_ath, m2, m2_dt, c2_gc, c3_vol, material, bad_only, first_seen_at, last_seen_at, final(0/1) | PK(trade_dt, code). 장중 변할 때 upsert, 15:40 final=1 |
+| beat_results | trade_dt, code, score, c1(near/hold/break/NULL), n_years, is_ath, m2, m2_dt, c2_gc, c3_vol, material, bad_only, first_seen_at, last_seen_at, final(0/1) | PK(trade_dt, code). 장중 변할 때 upsert, 15:40 final=1 |
 | disclosures | rcept_no, corp_code, code, corp_name, report_nm, rcept_dt, first_seen_at, category(good/bad/hold/none), rule | PK rcept_no. 계속 보관 |
 | news | id, code, theme_key, title, link, pub_at, fetched_at | UNIQUE(code, link). fetched_at 21일 지나면 밤 작업이 삭제 |
 | market_flows | ts, market, index_value, index_chg, foreign_krw, inst_krw, indiv_krw, program_krw | PK(ts, market). 5분마다 + 15:40 최종 |
@@ -188,7 +205,7 @@ Trading/
 1. 당일 일봉 추가: 전 종목을 ka10095로 100개씩 묶어 조회(시·고·저·종·거래량·거래대금, 약 26회) → daily_bars. 기준가가 저장된 전일 종가와 다르면(액면분할·증자 등) 그 종목만 ka10081 수정주가로 3년치 다시 받기.
    - 7장 1·2번 확인 결과 이 방식 그대로 쓴다(묶음 최대 100개, 장 마감 후 ka10095 값 = ka10081 일봉). `nightly.daily_source: daily_chart`(ka10081 개별 조회, 약 11분)는 예비로만 둔다.
 2. 월초 첫 거래일이면 ka10083 월봉 갱신(해당 월만).
-3. 지표 미리 계산: high_ladder, chart_stats(M2, 근접가, 교차 임계가, 20일 평균 거래량, 끼).
+3. 지표 미리 계산: high_ladder, chart_stats(M2, 근접가, 일봉 이력, 최근 돌파 요약·유지선, 교차 임계가, 20일 평균 거래량, 끼). 같은 계산을 `uv run python -m goldkey job indicators [--codes …]`로 키움 호출 없이 다시 돌릴 수 있다(2,570종목 약 5초).
 4. 다음 거래일 후보 풀: 재무 통과 ∩ (종가 ≥ M2×0.85 또는 교차 임계가 ≤ 종가×1.10 또는 최근 3일 교차) + 최근 5일 주도 테마 구성종목. 상한 config(기본 400).
 5. 뉴스 21일 지난 것 삭제, 3년 넘은 일봉 삭제, VACUUM은 주 1회.
 6. 재무 갱신(`job finance`): 주 1회(일요일) 또는 장중 정기공시(사업·반기·분기보고서, 감사보고서) 발견 종목만.
@@ -282,7 +299,7 @@ schedule: {premarket: "08:30", open: "09:00", close: "15:30", close_save: "15:40
            rank_poll_sec: 30, pool_poll_sec: 30, dart_poll_sec: 60, news_poll_min: 5, flows_poll_min: 5, snapshot_min: 10,
            supply_slots: ["09:50", "11:00", "13:00", "15:20"], watch_window: ["09:00", "09:30"], supply_alert: "09:50"}
 leader: {rank_top: 30, min_chg: 4.0, leading_chg: 5.0, leading_cnt: 3, kki_value_krw: 100000000000, kki_chg: 10.0, kki_days: 250, gap_min_chg: 2.0, gap_watch_min: 60}
-three_beat: {m2_days: 490, near_ratio: 0.95, gc_short: 5, gc_long: 20, gc_within: 3, vol_mult: 2.0, vol_avg_days: 20, value_min_krw: 10000000000, list_threshold: 20}
+three_beat: {m2_days: 490, near_ratio: 0.95, min_history_days: 490, recent_break_days: 10, gc_short: 5, gc_long: 20, gc_within: 3, vol_mult: 2.0, vol_avg_days: 20, value_min_krw: 10000000000, list_threshold: 20}
 finance: {loss_years: 2, exclude_capital_impair: true, exclude_bad_audit: true, exclude_managed: true}
 pool: {max: 400, m2_ratio: 0.85, gc_gap: 1.10, recent_theme_days: 5}
 news: {daily_limit: 25000, stop_at: 23000, max_targets: 150, keep_days: 21, use_for_score: false}  # 약관 확인 전까지 재료 판정은 DART만

@@ -11,9 +11,18 @@ from pathlib import Path
 
 from goldkey.clock import KST
 from goldkey.logic.bars import Bar
-from goldkey.logic.highs import LadderStep
+from goldkey.logic.highs import BreakEvent, LadderStep, RecentBreak
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+
+# 이미 만들어진 DB에 나중에 추가된 컬럼(CREATE TABLE IF NOT EXISTS는 컬럼을 더하지 않음)
+ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
+    "chart_stats": [
+        ("hist_days", "INTEGER"), ("brk_dt", "TEXT"), ("brk_close", "INTEGER"), ("brk_peak", "INTEGER"),
+        ("brk_peak_dt", "TEXT"), ("brk_hold_price", "REAL"), ("brk_n_years", "INTEGER"),
+        ("brk_is_ath", "INTEGER"), ("brk_last_dt", "TEXT"), ("brk_count", "INTEGER"),
+    ],
+}
 
 
 def now_iso() -> str:
@@ -58,6 +67,25 @@ class ChartStats:
     gc_prev_below: bool | None
     gc_recent_dt: date | None
     vol_avg20: float | None
+    hist_days: int | None = None
+    brk_dt: date | None = None
+    brk_close: int | None = None
+    brk_peak: int | None = None
+    brk_peak_dt: date | None = None
+    brk_hold_price: float | None = None
+    brk_n_years: int | None = None
+    brk_is_ath: bool | None = None
+    brk_last_dt: date | None = None
+    brk_count: int | None = None
+
+    def recent_break(self) -> RecentBreak | None:
+        """저장된 값으로 highs.RecentBreak를 다시 만든다(장중 판정용). 돌파가 없으면 None."""
+        if self.brk_dt is None or self.brk_peak is None:
+            return None
+        first = BreakEvent(self.brk_dt, self.brk_close or 0, self.brk_peak, self.brk_peak_dt or self.brk_dt,
+                           None if self.brk_is_ath else self.brk_n_years, bool(self.brk_is_ath))
+        return RecentBreak(first=first, last_dt=self.brk_last_dt or self.brk_dt, count=self.brk_count or 1,
+                           best_n_years=self.brk_n_years, best_is_ath=bool(self.brk_is_ath))
 
 
 class Store:
@@ -84,6 +112,12 @@ class Store:
 
     def init_schema(self) -> None:
         self.conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        for table, cols in ADDED_COLUMNS.items():
+            have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            for name, typ in cols:
+                if name not in have:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+        self.conn.commit()
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -201,12 +235,15 @@ class Store:
         c.execute(
             """INSERT OR REPLACE INTO chart_stats (code, calc_dt, prev_close, m2, m2_dt, m2_days, near_price,
                    ath, ath_dt, gc_sum_short, gc_sum_long, gc_price, gc_prev_below, gc_recent_dt, vol_avg20,
-                   updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   hist_days, brk_dt, brk_close, brk_peak, brk_peak_dt, brk_hold_price, brk_n_years, brk_is_ath,
+                   brk_last_dt, brk_count, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (s.code, s.calc_dt.isoformat(), s.prev_close, s.m2, iso(s.m2_dt), s.m2_days, s.near_price,
              s.ath, iso(s.ath_dt), s.gc_sum_short, s.gc_sum_long, s.gc_price,
              None if s.gc_prev_below is None else int(s.gc_prev_below), iso(s.gc_recent_dt), s.vol_avg20,
-             now_iso()),
+             s.hist_days, iso(s.brk_dt), s.brk_close, s.brk_peak, iso(s.brk_peak_dt), s.brk_hold_price,
+             s.brk_n_years, None if s.brk_is_ath is None else int(s.brk_is_ath), iso(s.brk_last_dt),
+             s.brk_count, now_iso()),
         )
 
     def chart_stats(self, code: str) -> ChartStats | None:
@@ -218,7 +255,12 @@ class Store:
                           ath=r["ath"], ath_dt=_d(r["ath_dt"]), gc_sum_short=r["gc_sum_short"],
                           gc_sum_long=r["gc_sum_long"], gc_price=r["gc_price"],
                           gc_prev_below=None if r["gc_prev_below"] is None else bool(r["gc_prev_below"]),
-                          gc_recent_dt=_d(r["gc_recent_dt"]), vol_avg20=r["vol_avg20"])
+                          gc_recent_dt=_d(r["gc_recent_dt"]), vol_avg20=r["vol_avg20"],
+                          hist_days=r["hist_days"], brk_dt=_d(r["brk_dt"]), brk_close=r["brk_close"],
+                          brk_peak=r["brk_peak"], brk_peak_dt=_d(r["brk_peak_dt"]),
+                          brk_hold_price=r["brk_hold_price"], brk_n_years=r["brk_n_years"],
+                          brk_is_ath=None if r["brk_is_ath"] is None else bool(r["brk_is_ath"]),
+                          brk_last_dt=_d(r["brk_last_dt"]), brk_count=r["brk_count"])
 
     # ------------------------------------------------------------ 백필 진행
     def backfill_done_codes(self) -> set[str]:

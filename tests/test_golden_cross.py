@@ -104,3 +104,14 @@ def test_other_windows():
 def test_last_date():
     bars = bars_from_closes([100] * 22, start=date(2026, 3, 2))
     assert gc.prepare(bars).last_date == bars[-1].date
+
+
+def test_needs_21_bars_including_today():
+    # 오늘을 뺀 봉 19개 → 준비 안 됨, 20개 → 준비됨(어제 20일선 있음)
+    assert gc.prepare(bars_from_closes([100] * 19)) is None
+    prep = gc.prepare(bars_from_closes([100] * 15 + [90] * 5))
+    assert prep is not None and prep.prev_below and prep.recent_cross_dt is None
+    # 종가 기준: 봉 20개 → None, 21개 → 판정
+    assert gc.passes_on_close(bars_from_closes([100] * 15 + [90] * 5)) is None
+    assert gc.passes_on_close(bars_from_closes([100] * 15 + [90] * 5 + [200])) is True   # 21개째 교차
+    assert gc.passes_on_close(bars_from_closes([100] * 15 + [90] * 5 + [91])) is False
