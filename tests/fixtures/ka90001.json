@@ -1,0 +1,4 @@
+{"thema_grp": [
+  {"thema_grp_cd": "319", "thema_nm": "건강식품", "stk_num": "5", "flu_sig": "2", "flu_rt": "+0.02", "rising_stk_num": "1", "fall_stk_num": "0", "dt_prft_rt": "+157.80", "main_stk": "삼성전자"},
+  {"thema_grp_cd": "553", "thema_nm": "반도체_후공정장비", "stk_num": "5", "flu_sig": "5", "flu_rt": "-0.27", "rising_stk_num": "0", "fall_stk_num": "1", "dt_prft_rt": "+56.88", "main_stk": "한미반도체"}
+], "return_code": 0, "return_msg": "정상적으로 처리되었습니다"}

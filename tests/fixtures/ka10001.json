@@ -1,0 +1,10 @@
+{"stk_cd": "005930", "stk_nm": "삼성전자", "setl_mm": "12", "fav": "100", "cap": "8975", "flo_stk": "5969783", "crd_rt": "+0.08",
+ "oyr_hgst": "+88800", "oyr_lwst": "-49900", "mac": "4185000", "mac_wght": "", "for_exh_rt": "+50.12", "repl_pric": "56000",
+ "per": "15.20", "eps": "4,612", "roe": "8.60", "pbr": "1.30", "ev": "4.10", "bps": "-75300",
+ "sale_amt": "3008709", "bus_pro": "-65670", "cup_nga": "154871",
+ "250hgst": "+88800", "250lwst": "-49900", "high_pric": "+70500", "open_pric": "-69800", "low_pric": "-69600",
+ "upl_pric": "+90300", "lst_pric": "-48700", "base_pric": "69500", "exp_cntr_pric": "0", "exp_cntr_qty": "0",
+ "250hgst_pric_dt": "20250711", "250hgst_pric_pre_rt": "-21.06", "250lwst_pric_dt": "20241114", "250lwst_pric_pre_rt": "+40.48",
+ "cur_prc": "+70100", "pre_sig": "2", "pred_pre": "+600", "flu_rt": "+0.86", "trde_qty": "9263135", "trde_pre": "-19.64",
+ "fav_unit": "원", "dstr_stk": "4930000000", "dstr_rt": "82.6",
+ "return_code": 0, "return_msg": "정상적으로 처리되었습니다"}

@@ -1,0 +1,4 @@
+{"opmr_invsr_trde_upper": [
+  {"stk_cd": "005930", "stk_nm": "삼성전자", "sel_qty": "-39420", "buy_qty": "+73452", "netslmt": "+34033"},
+  {"stk_cd": "000660", "stk_nm": "SK하이닉스", "sel_qty": "-13970", "buy_qty": "+25646", "netslmt": "+11676"}
+], "return_code": 0, "return_msg": "정상적으로 처리되었습니다"}

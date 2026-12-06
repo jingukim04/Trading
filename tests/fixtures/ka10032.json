@@ -1,0 +1,5 @@
+{"trde_prica_upper": [
+  {"stk_cd": "005930", "now_rank": "1", "pred_rank": "2", "stk_nm": "삼성전자", "cur_prc": "-152000", "pred_pre_sig": "5", "pred_pre": "-100", "flu_rt": "-0.07", "sel_bid": "-152000", "buy_bid": "-150000", "now_trde_qty": "34954641", "pred_trde_qty": "22532511", "trde_prica": "5308092"},
+  {"stk_cd": "000660_AL", "now_rank": "2", "pred_rank": "1", "stk_nm": "SK하이닉스", "cur_prc": "+512,000", "pred_pre_sig": "2", "pred_pre": "+12,000", "flu_rt": "+2.40", "sel_bid": "+512000", "buy_bid": "+511000", "now_trde_qty": "4821000", "pred_trde_qty": "3900000", "trde_prica": "2436091"},
+  {"stk_cd": "123450", "now_rank": "3", "pred_rank": "40", "stk_nm": "가상하한", "cur_prc": "-53700", "pred_pre_sig": "4", "pred_pre": "--23000", "flu_rt": "-29.99", "sel_bid": "-53700", "buy_bid": "", "now_trde_qty": "31821639", "pred_trde_qty": "30279412", "trde_prica": "1501908"}
+], "return_code": 0, "return_msg": "정상적으로 처리되었습니다"}

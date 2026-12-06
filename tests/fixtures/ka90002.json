@@ -1,0 +1,4 @@
+{"flu_rt": "+3.15", "dt_prft_rt": "-1.20", "thema_comp_stk": [
+  {"stk_cd": "005930", "stk_nm": "삼성전자", "cur_prc": "+57800", "flu_sig": "2", "pred_pre": "+800", "flu_rt": "+1.40", "acc_trde_qty": "1200300", "sel_bid": "+57900", "sel_req": "1500", "buy_bid": "+57800", "buy_req": "1000", "dt_prft_rt_n": "-0.52"},
+  {"stk_cd": "042700", "stk_nm": "한미반도체", "cur_prc": "-36700", "flu_sig": "5", "pred_pre": "-300", "flu_rt": "-0.81", "acc_trde_qty": "0", "sel_bid": "0", "sel_req": "0", "buy_bid": "0", "buy_req": "0", "dt_prft_rt_n": "0.00"}
+], "return_code": 0, "return_msg": "정상적으로 처리되었습니다"}

@@ -1,0 +1,4 @@
+{"stk_cd": "005930", "stk_dt_pole_chart_qry": [
+  {"cur_prc": "70100", "trde_qty": "8000000", "trde_prica": "560000", "dt": "20250904", "open_pric": "69000", "high_pric": "70200", "low_pric": "68900", "pred_pre": "+1100", "pred_pre_sig": "2", "trde_tern_rt": "+0.14"},
+  {"cur_prc": "69000", "trde_qty": "7000000", "trde_prica": "483000", "dt": "20250903", "open_pric": "69500", "high_pric": "69800", "low_pric": "68700", "pred_pre": "-200", "pred_pre_sig": "5", "trde_tern_rt": "+0.12"}
+], "return_code": 0, "return_msg": "정상적으로 처리되었습니다"}
