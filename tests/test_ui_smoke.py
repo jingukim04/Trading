@@ -121,3 +121,41 @@ def test_db_source_guide_text(app, tmp_path):
     w.on_snapshot(replace(snapshot(), data_src="db", data_src_day=date(2026, 12, 4)))
     assert "마지막 거래일(12/4) · DB 기준" in w.guide.text()
     w.close()
+
+
+def _ink_pixels(widget, bg) -> int:
+    """위젯 그림에서 배경색과 밝기가 크게 다른 픽셀 수."""
+    img = widget.grab().toImage()
+    lum = lambda c: 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()   # noqa: E731
+    b = lum(bg)
+    return sum(1 for x in range(0, img.width(), 2) for y in range(0, img.height(), 2)
+               if abs(lum(img.pixelColor(x, y)) - b) > 80)
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_card_text_visible_in_light_and_dark(app, dark):
+    from PySide6.QtGui import QColor, QPalette
+
+    from goldkey.ui.leader_center import CardWidget
+    old = app.palette()
+    pal = QPalette(old)
+    if dark:
+        for role, col in [(QPalette.ColorRole.Window, "#1e1e1e"), (QPalette.ColorRole.Base, "#232323"),
+                          (QPalette.ColorRole.Text, "#f0f0f0"), (QPalette.ColorRole.WindowText, "#f0f0f0")]:
+            pal.setColor(role, QColor(col))
+    app.setPalette(pal)
+    try:
+        snap = snapshot()
+        card = snap.board.cards[0]
+        w = CardWidget(card.key)
+        w.resize(320, 90)
+        w.show_card(card, card.members, snap, selected=False, show_three_beat=False)
+        w.show()
+        app.processEvents()
+        bg = w.grab().toImage().pixelColor(5, w.height() // 2)
+        text = w.title.palette().color(QPalette.ColorRole.Text)
+        assert abs(bg.lightness() - text.lightness()) > 100              # 배경과 글자색이 다름
+        assert _ink_pixels(w.title, bg) > 30 and _ink_pixels(w.body, bg) > 30   # 테마명·본문 글자가 실제로 보임
+        w.close()
+    finally:
+        app.setPalette(old)

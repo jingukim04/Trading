@@ -126,7 +126,9 @@ class CardWidget(QFrame):
                 f"{len(members)}종목 · 합산 {eok(value)}{up}<br>대장 <b>{ld.quote.name}</b> "
                 f"<span style='color:{color_for(ld.quote.change_rate)}'>{pct(ld.quote.change_rate)}</span> {bds}")
         border = "3px solid #1976d2" if selected else ("2px solid " + LEAD if lead else "1px solid #bbb")
-        self.setStyleSheet(f"CardWidget {{ border:{border}; border-radius:6px; background:white; }}")
+        # 배경·글자 모두 시스템 팔레트(Base/Text)를 따른다. 다크 모드에서 흰 배경에 흰 글자가 되지 않게(2026-12-07).
+        self.setStyleSheet(f"CardWidget {{ border:{border}; border-radius:6px; background:palette(base); }} "
+                           "CardWidget QLabel { color:palette(text); background:transparent; }")
 
 
 class CardsPanel(QScrollArea):
