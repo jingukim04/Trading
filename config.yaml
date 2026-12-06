@@ -14,3 +14,24 @@ kiwoom:
   timeout_sec: 10
   max_pages: 10                   # 연속조회 기본 최대 쪽 수
   watch_batch: 100                # ka10095에 한 번에 묶는 종목 수. 최대 100(101개부터 return_code 5, 2026-12-06 확인)
+
+paths:
+  db: data/market.db              # 프로젝트 폴더 기준 상대 경로
+
+three_beat:
+  m2_days: 490                    # 장기 신고가 기준선 M2 = 직전 490거래일(약 2년) 고가 최고값
+  near_ratio: 0.95                # 근접 = 현재가가 M2의 95% 이상
+  gc_short: 5                     # 골든크로스 단기 이평
+  gc_long: 20                     # 골든크로스 장기 이평
+  gc_within: 3                    # 최근 3거래일(오늘 포함) 안에 교차 + 지금도 단기 > 장기
+  vol_mult: 2.0                   # 거래량 조건: 직전 20일 평균의 2배 이상
+  vol_avg_days: 20
+  value_min_krw: 10000000000      # 또는 거래대금 100억 원 이상
+
+backfill:
+  daily_years: 3                  # 일봉 보관 기간
+  daily_max_pages: 10             # ka10081 연속조회 최대 쪽 수(3년치가 들어갈 만큼)
+  monthly_max_pages: 30           # ka10083 연속조회 최대 쪽 수(상장 이후 전부)
+  bar_complete_after: "20:10"     # 평일 이 시각 전이면 오늘 일봉은 덜 끝난 값이라 저장하지 않음
+                                  # (애프터마켓이 20:00까지. ka10095 체결시간이 19:59:59로 나옴, 2026-12-06 확인)
+  max_consecutive_errors: 5       # 연속으로 이만큼 실패하면 멈춤(키·네트워크 문제로 보고)

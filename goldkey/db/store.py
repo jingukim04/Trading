@@ -1,0 +1,272 @@
+"""SQLite 저장소(data/market.db). 연결, 스키마 생성, 테이블별 저장·조회."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+
+from goldkey.clock import KST
+from goldkey.logic.bars import Bar
+from goldkey.logic.highs import LadderStep
+
+SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+
+
+def now_iso() -> str:
+    return datetime.now(KST).isoformat(timespec="seconds")
+
+
+def _d(s: str | None) -> date | None:
+    return date.fromisoformat(s) if s else None
+
+
+@dataclass(frozen=True)
+class StockRow:
+    code: str
+    name: str
+    market: str
+    market_code: str
+    kind: str
+    listed_dt: date | None = None
+    list_count: int | None = None
+    state: str = ""
+    audit_info: str = ""
+    order_warning: str = ""
+    up_name: str = ""
+    company_class: str = ""
+    is_managed: bool = False
+
+
+@dataclass(frozen=True)
+class ChartStats:
+    code: str
+    calc_dt: date
+    prev_close: int | None
+    m2: int | None
+    m2_dt: date | None
+    m2_days: int | None
+    near_price: float | None
+    ath: int | None
+    ath_dt: date | None
+    gc_sum_short: int | None
+    gc_sum_long: int | None
+    gc_price: float | None
+    gc_prev_below: bool | None
+    gc_recent_dt: date | None
+    vol_avg20: float | None
+
+
+class Store:
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+        if str(path) != ":memory:":
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(path))
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        if str(path) != ":memory:":
+            self.conn.execute("PRAGMA journal_mode = WAL")
+            self.conn.execute("PRAGMA synchronous = NORMAL")
+        self.init_schema()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def __enter__(self) -> Store:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def init_schema(self) -> None:
+        self.conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        with self.conn:
+            yield self.conn
+
+    # ------------------------------------------------------------ stocks
+    def upsert_stocks(self, rows: Iterable[StockRow]) -> int:
+        ts = now_iso()
+        data = [(r.code, r.name, r.market, r.market_code, r.kind,
+                 r.listed_dt.isoformat() if r.listed_dt else None, r.list_count, r.state, r.audit_info,
+                 r.order_warning, r.up_name, r.company_class, int(r.is_managed), ts) for r in rows]
+        with self.conn:
+            self.conn.executemany(
+                """INSERT INTO stocks (code, name, market, market_code, kind, listed_dt, list_count, state,
+                       audit_info, order_warning, up_name, company_class, is_managed, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(code) DO UPDATE SET
+                       name=excluded.name, market=excluded.market, market_code=excluded.market_code,
+                       kind=excluded.kind, listed_dt=excluded.listed_dt, list_count=excluded.list_count,
+                       state=excluded.state, audit_info=excluded.audit_info, order_warning=excluded.order_warning,
+                       up_name=excluded.up_name, company_class=excluded.company_class,
+                       is_managed=excluded.is_managed, updated_at=excluded.updated_at""",
+                data,
+            )
+        return len(data)
+
+    def stock(self, code: str) -> StockRow | None:
+        r = self.conn.execute("SELECT * FROM stocks WHERE code = ?", (code,)).fetchone()
+        return None if r is None else self._stock_row(r)
+
+    def universe(self) -> list[StockRow]:
+        """3박자·주도센터 대상: 코스피·코스닥 보통주(ETF·ETN·스팩·우선주·리츠 등 제외)."""
+        rows = self.conn.execute(
+            "SELECT * FROM stocks WHERE kind = 'common' AND market IN ('KOSPI', 'KOSDAQ') ORDER BY code"
+        ).fetchall()
+        return [self._stock_row(r) for r in rows]
+
+    def kind_counts(self) -> dict[tuple[str, str], int]:
+        rows = self.conn.execute("SELECT market, kind, COUNT(*) n FROM stocks GROUP BY market, kind").fetchall()
+        return {(r["market"], r["kind"]): r["n"] for r in rows}
+
+    @staticmethod
+    def _stock_row(r: sqlite3.Row) -> StockRow:
+        return StockRow(code=r["code"], name=r["name"], market=r["market"], market_code=r["market_code"],
+                        kind=r["kind"], listed_dt=_d(r["listed_dt"]), list_count=r["list_count"],
+                        state=r["state"] or "", audit_info=r["audit_info"] or "",
+                        order_warning=r["order_warning"] or "", up_name=r["up_name"] or "",
+                        company_class=r["company_class"] or "", is_managed=bool(r["is_managed"]))
+
+    # ------------------------------------------------------------ 봉
+    @staticmethod
+    def _bar_tuple(code: str, b: Bar) -> tuple:
+        return (code, b.date.isoformat(), b.open, b.high, b.low, b.close, b.volume, b.value_krw)
+
+    def replace_daily(self, code: str, bars: Iterable[Bar], conn: sqlite3.Connection | None = None) -> int:
+        """한 종목 일봉을 통째로 바꾼다(수정주가가 바뀌면 과거 값도 달라지므로)."""
+        data = [self._bar_tuple(code, b) for b in bars]
+        c = conn or self.conn
+        c.execute("DELETE FROM daily_bars WHERE code = ?", (code,))
+        c.executemany("INSERT INTO daily_bars (code, dt, open, high, low, close, volume, value_krw) "
+                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", data)
+        return len(data)
+
+    def replace_monthly(self, code: str, bars: Iterable[Bar], conn: sqlite3.Connection | None = None) -> int:
+        data = [self._bar_tuple(code, b) for b in bars]
+        c = conn or self.conn
+        c.execute("DELETE FROM monthly_bars WHERE code = ?", (code,))
+        c.executemany("INSERT INTO monthly_bars (code, dt, open, high, low, close, volume, value_krw) "
+                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", data)
+        return len(data)
+
+    def daily(self, code: str, *, until: date | None = None, limit: int | None = None) -> list[Bar]:
+        """일봉 오름차순. until을 주면 그날까지, limit을 주면 최근 limit개."""
+        sql = "SELECT * FROM daily_bars WHERE code = ?"
+        args: list = [code]
+        if until is not None:
+            sql += " AND dt <= ?"
+            args.append(until.isoformat())
+        sql += " ORDER BY dt DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
+        rows = self.conn.execute(sql, args).fetchall()
+        return [self._bar(r) for r in reversed(rows)]
+
+    def monthly(self, code: str) -> list[Bar]:
+        rows = self.conn.execute("SELECT * FROM monthly_bars WHERE code = ? ORDER BY dt", (code,)).fetchall()
+        return [self._bar(r) for r in rows]
+
+    @staticmethod
+    def _bar(r: sqlite3.Row) -> Bar:
+        return Bar(date=date.fromisoformat(r["dt"]), open=r["open"], high=r["high"], low=r["low"],
+                   close=r["close"], volume=r["volume"], value_krw=r["value_krw"])
+
+    # ------------------------------------------------------------ 고가 계단·지표
+    def replace_ladder(self, code: str, steps: Iterable[LadderStep], conn: sqlite3.Connection | None = None) -> None:
+        c = conn or self.conn
+        c.execute("DELETE FROM high_ladder WHERE code = ?", (code,))
+        c.executemany("INSERT INTO high_ladder (code, level_price, last_dt, source) VALUES (?, ?, ?, ?)",
+                      [(code, s.level, s.last_dt.isoformat(), s.source) for s in steps])
+
+    def ladder(self, code: str) -> list[LadderStep]:
+        """최근 → 과거 순서(값이 커지는 순서)."""
+        rows = self.conn.execute("SELECT * FROM high_ladder WHERE code = ? ORDER BY level_price",
+                                 (code,)).fetchall()
+        return [LadderStep(level=r["level_price"], last_dt=date.fromisoformat(r["last_dt"]), source=r["source"])
+                for r in rows]
+
+    def save_chart_stats(self, s: ChartStats, conn: sqlite3.Connection | None = None) -> None:
+        def iso(d: date | None) -> str | None:
+            return d.isoformat() if d else None
+
+        c = conn or self.conn
+        c.execute(
+            """INSERT OR REPLACE INTO chart_stats (code, calc_dt, prev_close, m2, m2_dt, m2_days, near_price,
+                   ath, ath_dt, gc_sum_short, gc_sum_long, gc_price, gc_prev_below, gc_recent_dt, vol_avg20,
+                   updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (s.code, s.calc_dt.isoformat(), s.prev_close, s.m2, iso(s.m2_dt), s.m2_days, s.near_price,
+             s.ath, iso(s.ath_dt), s.gc_sum_short, s.gc_sum_long, s.gc_price,
+             None if s.gc_prev_below is None else int(s.gc_prev_below), iso(s.gc_recent_dt), s.vol_avg20,
+             now_iso()),
+        )
+
+    def chart_stats(self, code: str) -> ChartStats | None:
+        r = self.conn.execute("SELECT * FROM chart_stats WHERE code = ?", (code,)).fetchone()
+        if r is None:
+            return None
+        return ChartStats(code=r["code"], calc_dt=date.fromisoformat(r["calc_dt"]), prev_close=r["prev_close"],
+                          m2=r["m2"], m2_dt=_d(r["m2_dt"]), m2_days=r["m2_days"], near_price=r["near_price"],
+                          ath=r["ath"], ath_dt=_d(r["ath_dt"]), gc_sum_short=r["gc_sum_short"],
+                          gc_sum_long=r["gc_sum_long"], gc_price=r["gc_price"],
+                          gc_prev_below=None if r["gc_prev_below"] is None else bool(r["gc_prev_below"]),
+                          gc_recent_dt=_d(r["gc_recent_dt"]), vol_avg20=r["vol_avg20"])
+
+    # ------------------------------------------------------------ 백필 진행
+    def backfill_done_codes(self) -> set[str]:
+        rows = self.conn.execute("SELECT code FROM backfill_progress WHERE done_at IS NOT NULL").fetchall()
+        return {r["code"] for r in rows}
+
+    def mark_backfill_done(self, code: str, *, daily_rows: int, monthly_rows: int, first_daily: date | None,
+                           first_monthly: date | None, conn: sqlite3.Connection | None = None) -> None:
+        ts = now_iso()
+        c = conn or self.conn
+        c.execute(
+            """INSERT INTO backfill_progress (code, daily_rows, monthly_rows, first_daily_dt, first_monthly_dt,
+                   done_at, error, attempts, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, NULL, 1, ?)
+               ON CONFLICT(code) DO UPDATE SET daily_rows=excluded.daily_rows,
+                   monthly_rows=excluded.monthly_rows, first_daily_dt=excluded.first_daily_dt,
+                   first_monthly_dt=excluded.first_monthly_dt, done_at=excluded.done_at, error=NULL,
+                   attempts=backfill_progress.attempts + 1, updated_at=excluded.updated_at""",
+            (code, daily_rows, monthly_rows, first_daily.isoformat() if first_daily else None,
+             first_monthly.isoformat() if first_monthly else None, ts, ts),
+        )
+
+    def mark_backfill_error(self, code: str, error: str) -> None:
+        ts = now_iso()
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO backfill_progress (code, error, attempts, updated_at) VALUES (?, ?, 1, ?)
+                   ON CONFLICT(code) DO UPDATE SET error=excluded.error,
+                       attempts=backfill_progress.attempts + 1, updated_at=excluded.updated_at""",
+                (code, error[:500], ts),
+            )
+
+    def reset_backfill(self, codes: Iterable[str] | None = None) -> None:
+        with self.conn:
+            if codes is None:
+                self.conn.execute("DELETE FROM backfill_progress")
+            else:
+                self.conn.executemany("DELETE FROM backfill_progress WHERE code = ?", [(c,) for c in codes])
+
+    # ------------------------------------------------------------ 작업 기록
+    def job_start(self, job: str, trade_dt: date | None = None) -> int:
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO job_runs (job, trade_dt, started_at, status) VALUES (?, ?, ?, 'running')",
+                (job, trade_dt.isoformat() if trade_dt else None, now_iso()))
+        return int(cur.lastrowid)
+
+    def job_finish(self, run_id: int, status: str, message: str = "") -> None:
+        with self.conn:
+            self.conn.execute("UPDATE job_runs SET finished_at = ?, status = ?, message = ? WHERE id = ?",
+                              (now_iso(), status, message[:1000], run_id))

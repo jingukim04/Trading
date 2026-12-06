@@ -7,9 +7,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
-KST = timezone(timedelta(hours=9), "KST")
+from goldkey.clock import KST
 
 TOKEN_API_ID = "au10001"
 TOKEN_PATH = "/oauth2/token"

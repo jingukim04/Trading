@@ -1,0 +1,102 @@
+-- 황금키형 매매 도우미 SQLite 스키마 (docs/design.md 2장)
+-- 날짜 'YYYY-MM-DD', 시각 KST ISO 문자열, 금액 원 단위 INTEGER, 등락률 % REAL.
+-- 이번 단계(3단계): stocks, daily_bars, monthly_bars, high_ladder, chart_stats, backfill_progress, job_runs
+
+CREATE TABLE IF NOT EXISTS stocks (
+    code          TEXT PRIMARY KEY,
+    name          TEXT NOT NULL,
+    market        TEXT NOT NULL,              -- KOSPI / KOSDAQ / OTHER
+    market_code   TEXT NOT NULL,              -- ka10099 marketCode
+    kind          TEXT NOT NULL,              -- common / preferred / spac / etf / etn / reit / infra / fund / other
+    listed_dt     TEXT,
+    list_count    INTEGER,
+    state         TEXT,
+    audit_info    TEXT,
+    order_warning TEXT,
+    up_name       TEXT,
+    company_class TEXT,
+    is_managed    INTEGER NOT NULL DEFAULT 0, -- state 또는 auditInfo에 '관리종목'
+    updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stocks_kind ON stocks(kind, market);
+
+-- 일봉: 수정주가, 3년치. value_krw는 원(ka10081 백만원 × 1,000,000)
+CREATE TABLE IF NOT EXISTS daily_bars (
+    code      TEXT NOT NULL,
+    dt        TEXT NOT NULL,
+    open      INTEGER,
+    high      INTEGER,
+    low       INTEGER,
+    close     INTEGER,
+    volume    INTEGER,
+    value_krw INTEGER,
+    adj_flag  INTEGER NOT NULL DEFAULT 1,     -- 1 수정주가
+    PRIMARY KEY (code, dt)
+) WITHOUT ROWID;
+
+-- 월봉: 수정주가, 상장 이후 전부. dt는 그 달 첫 거래일. value_krw는 원(ka10083 명세 단위 원)
+CREATE TABLE IF NOT EXISTS monthly_bars (
+    code      TEXT NOT NULL,
+    dt        TEXT NOT NULL,
+    open      INTEGER,
+    high      INTEGER,
+    low       INTEGER,
+    close     INTEGER,
+    volume    INTEGER,
+    value_krw INTEGER,
+    PRIMARY KEY (code, dt)
+) WITHOUT ROWID;
+
+-- 고가 계단: 최근부터 과거로 누적 최고가를 넘는 봉만. 현재가 이상인 첫 계단 = N년 신고가 기준일
+CREATE TABLE IF NOT EXISTS high_ladder (
+    code        TEXT NOT NULL,
+    level_price INTEGER NOT NULL,
+    last_dt     TEXT NOT NULL,
+    source      TEXT NOT NULL CHECK (source IN ('D', 'M')),  -- D 일봉, M 월봉
+    PRIMARY KEY (code, level_price)
+) WITHOUT ROWID;
+
+-- 밤에 미리 계산해 두는 차트 지표(다음 거래일 장중에 읽기만 함)
+CREATE TABLE IF NOT EXISTS chart_stats (
+    code            TEXT PRIMARY KEY,
+    calc_dt         TEXT NOT NULL,            -- 계산에 쓴 마지막 일봉 날짜
+    prev_close      INTEGER,
+    m2              INTEGER,                  -- 직전 490거래일 고가 최고값
+    m2_dt           TEXT,
+    m2_days         INTEGER,                  -- 실제 본 거래일 수(상장 2년 미만이면 490보다 적음)
+    near_price      REAL,                     -- m2 × near_ratio
+    ath             INTEGER,                  -- 상장 이후 최고가(가진 일봉·월봉 안)
+    ath_dt          TEXT,
+    gc_sum_short    INTEGER,                  -- 직전 (단기-1)일 종가 합 (5일선이면 4일)
+    gc_sum_long     INTEGER,                  -- 직전 (장기-1)일 종가 합 (20일선이면 19일)
+    gc_price        REAL,                     -- 오늘 단기선 > 장기선이 되는 현재가 경계
+    gc_prev_below   INTEGER,                  -- 어제 단기선 ≤ 장기선
+    gc_recent_dt    TEXT,                     -- 어제·그제 교차일
+    vol_avg20       REAL,
+    kki             INTEGER,                  -- 다음 단계(주도센터)에서 채움
+    kki_dt          TEXT,
+    updated_at      TEXT NOT NULL
+);
+
+-- 백필 진행 기록: 종목별로 끝난 것만 남겨 중간에 멈춰도 이어서 받는다
+CREATE TABLE IF NOT EXISTS backfill_progress (
+    code            TEXT PRIMARY KEY,
+    daily_rows      INTEGER,
+    monthly_rows    INTEGER,
+    first_daily_dt  TEXT,
+    first_monthly_dt TEXT,
+    done_at         TEXT,                     -- NULL이면 아직 안 끝남
+    error           TEXT,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS job_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    job         TEXT NOT NULL,
+    trade_dt    TEXT,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT,
+    status      TEXT NOT NULL,                -- running / ok / failed / stopped
+    message     TEXT
+);

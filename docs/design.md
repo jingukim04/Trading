@@ -33,7 +33,7 @@ Trading/
 │  ├─ config.py                 config.yaml 읽어서 dataclass로, .env 읽기
 │  ├─ logging_setup.py          logs/ 날짜별 파일, 비밀값 가림 필터
 │  ├─ platform_utils.py         OS 전용 코드 전부: 알림, 소리, 항상 위, 작업 스케줄러 등록
-│  ├─ clock.py                  KST 현재 시각, 장 운영일 판정(휴장일은 config 목록), 테스트용 가짜 시계
+│  ├─ clock.py                  KST 현재 시각(장 운영일 판정은 다음 단계)
 │  ├─ db/
 │  │  ├─ schema.sql             2장 테이블 정의
 │  │  └─ store.py               연결(WAL 모드), 스키마 생성, 테이블별 저장·조회 함수
@@ -49,8 +49,10 @@ Trading/
 │  ├─ news/
 │  │  └─ naver.py               뉴스 검색(제목·링크·시각만), 일일 호출 카운터, 한도 접근 시 중단
 │  ├─ logic/                    순수 계산(입출력 없음, 테스트 중심)
+│  │  ├─ bars.py                계산용 봉 형식(Bar)
+│  │  ├─ universe.py            종목 종류 판정(보통주 / 우선주·스팩·ETF·ETN·리츠 등)
 │  │  ├─ finance_filter.py      재무 탈락 판정과 사유
-│  │  ├─ highs.py               M2, 근접·돌파, 고가 사다리로 N년·역사적 신고가
+│  │  ├─ highs.py               M2, 근접·돌파, 고가 계단으로 N년·역사적 신고가
 │  │  ├─ golden_cross.py        5/20 이평, 최근 3일 교차, 장중 교차 임계가
 │  │  ├─ volume.py              20일 평균 2배 또는 거래대금 100억
 │  │  ├─ three_beat.py          점수(0~4), 리스트 모드(점수순 / 4점만), 태그
@@ -64,7 +66,8 @@ Trading/
 │  │  ├─ close.py               15:40 마감 저장
 │  │  ├─ nightly.py             20:30 일봉 추가, 지표 미리 계산, 후보 풀, 뉴스 삭제
 │  │  ├─ finance.py             DART 재무·감사의견 갱신(주 1회 + 정기공시 발견 시)
-│  │  └─ backfill.py            최초 설치: 일봉 3년·월봉, 지난 3개월 '추정' 캘린더
+│  │  ├─ indicators.py          저장된 봉으로 고가 계단·chart_stats 계산(백필·밤 작업 공통)
+│  │  └─ backfill.py            최초 설치: 일봉 3년·월봉, 이어받기(지난 3개월 '추정' 캘린더는 다음 단계)
 │  └─ ui/
 │     ├─ main_window.py         탭 4개, 항상 위 토글, 상태줄(호출 수, WS 구독 수, 작업 상태)
 │     ├─ leader_center.py       시장 요약 띠, 테마 카드, 대장주, 배지, 수급 타임라인, 시간대 안내
@@ -74,7 +77,8 @@ Trading/
 │     ├─ theme_dict_dialog.py   내 테마 사전 편집
 │     └─ models.py              Qt 표 모델, 신호
 ├─ scripts/
-│  ├─ check_auth.py, check_rank.py(ka10032), check_themes.py(ka90001/90002), check_daily.py(ka10081/10083)
+│  ├─ check_kiwoom.py(거래대금 상위·테마), check_watch.py(ka10095 묶음), check_aftermarket.py, check_stock_info.py(ka10001)
+│  ├─ check_highs.py(저장된 일봉으로 2년·상장 이후 최고가), check_themes.py(ka90001/90002, 다음 단계)
 │  ├─ check_watch.py(ka10095 배치 크기), check_investor.py(ka10051/10065/90005), check_ws.py(0B/0J 100개)
 │  └─ check_dart.py, check_naver.py      각각 상위 10개 출력 → 영웅문과 비교
 ├─ tests/
@@ -93,7 +97,7 @@ Trading/
 ### 2.1 기준 정보
 | 테이블 | 컬럼 | 키·비고 |
 | --- | --- | --- |
-| stocks | code, name, market(KOSPI/KOSDAQ), listed_dt, state, audit_info, order_warning, is_managed, is_common(보통주 여부), updated_at | PK code. ka10099로 매일 장 전 갱신. state에 '관리종목'이면 is_managed=1. ETF·ETN·스팩 제외용 |
+| stocks | code, name, market(KOSPI/KOSDAQ/OTHER), market_code, kind(common/preferred/spac/etf/etn/reit/infra/fund/other), listed_dt, list_count, state, audit_info, order_warning, up_name, company_class, is_managed, updated_at | PK code. ka10099로 갱신. state·auditInfo에 '관리종목'이면 is_managed=1. 3박자·주도센터 대상은 kind=common(7장 4번 기준) |
 | corp_map | code, corp_code, corp_name, updated_at | PK code. DART corpCode.xml 월 1회 |
 | themes | theme_cd, name, stock_cnt, updated_dt | PK theme_cd. ka90001 |
 | theme_members | theme_cd, code, updated_dt | PK(theme_cd, code). 장 전 1회 캐시 |
@@ -104,9 +108,11 @@ Trading/
 | --- | --- | --- |
 | daily_bars | code, dt, open, high, low, close, volume, value_krw, adj_flag | PK(code, dt). 3년치(약 740거래일) 유지, 오래된 것 삭제 |
 | monthly_bars | code, dt, open, high, low, close, volume, value_krw | PK(code, dt). 상장 이후 전체 |
-| high_ladder | code, level_price, last_dt | PK(code, level_price). 오늘에서 거꾸로 본 '누적 최고가 계단'. 현재가 P 이상인 가장 가까운 계단의 last_dt로 N년 계산, P가 맨 위 계단보다 높으면 역사적 신고가 |
-| chart_stats | code, calc_dt, prev_close, m2, m2_dt, near_price(=m2×0.95), sum4_close, sum19_close, gc_price(장중 교차 임계가), gc_recent_dt(최근 3일 내 교차일), vol_avg20, kki(0/1), kki_dt | PK code. 밤에 계산, 장중엔 읽기만 |
+| high_ladder | code, level_price, last_dt, source(D 일봉 / M 월봉) | PK(code, level_price). 오늘에서 거꾸로 본 '누적 최고가 계단'. 현재가 P 이상인 가장 가까운 계단의 last_dt로 N년 계산, P가 맨 위 계단보다 높으면 역사적 신고가 |
+| chart_stats | code, calc_dt, prev_close, m2, m2_dt, m2_days, near_price(=m2×0.95), ath, ath_dt(상장 이후 최고가), gc_sum_short(직전 4일 종가 합), gc_sum_long(직전 19일 종가 합), gc_price(장중 교차 임계가), gc_prev_below(어제 5일선≤20일선), gc_recent_dt(어제·그제 교차일), vol_avg20, kki(0/1), kki_dt, updated_at | PK code. 밤에 계산, 장중엔 읽기만. kki는 주도센터 단계에서 채움 |
 | candidate_pool | trade_dt, code, reason(near_m2/gc_near/theme/condition), priority | PK(trade_dt, code). 밤에 다음 거래일용으로 만듦 |
+
+역사적 신고가 기준: **역사적 신고가는 키움 월봉이 있는 1985년 1월 이후 기준이다.** ka10083 월봉은 1985-01보다 오래된 자료를 주지 않아서(삼성전자·현대차 확인, 2026-12-06), 1985년 전에 상장한 종목은 1985년 이후 최고가를 넘으면 '역사적 신고가'로 표시된다. N년 신고가의 N도 1985년 이후 안에서만 센다.
 
 골든크로스 통과 조건(두 가지를 모두 만족):
 1. 최근 3거래일(오늘 포함) 안에 5일선이 20일선을 아래에서 위로 넘은 날이 있다(전날 5일선 ≤ 20일선, 그날 5일선 > 20일선).
@@ -140,6 +146,7 @@ Trading/
 | --- | --- | --- |
 | api_usage | day, source(kiwoom/dart/naver), count | PK(day, source). 한도 확인과 상태줄 표시 |
 | job_runs | id, job, trade_dt, started_at, finished_at, status, message | 작업 성공·실패 기록(같은 날 중복 실행 방지) |
+| backfill_progress | code, daily_rows, monthly_rows, first_daily_dt, first_monthly_dt, done_at, error, attempts, updated_at | PK code. 종목별 백필 완료 기록. done_at이 있는 종목은 다시 실행할 때 건너뛴다(이어받기) |
 
 ## 3. 하루 일정
 
@@ -186,8 +193,13 @@ Trading/
 5. 뉴스 21일 지난 것 삭제, 3년 넘은 일봉 삭제, VACUUM은 주 1회.
 6. 재무 갱신(`job finance`): 주 1회(일요일) 또는 장중 정기공시(사업·반기·분기보고서, 감사보고서) 발견 종목만.
 
-### 최초 설치 (`job backfill`, 1회, 약 1시간)
-ka10099 → 전 종목 ka10081(3년) + ka10083(상장 이후) → 지표 계산 → 오늘 테마 구성으로 지난 3개월 날짜별 테마 순위를 거꾸로 계산해 is_estimated=1로 저장 → DART 재무·감사의견 첫 수집.
+### 최초 설치 (`job backfill`, 1회, 약 40분)
+ka10099 → 보통주(약 2,570종목)마다 ka10081(3년) + ka10083(상장 이후) → 고가 계단·chart_stats 계산을 종목별 한 트랜잭션으로 저장 → (다음 단계) 오늘 테마 구성으로 지난 3개월 날짜별 테마 순위를 거꾸로 계산해 is_estimated=1로 저장 → DART 재무·감사의견 첫 수집.
+
+- 실행: `uv run python -m goldkey job backfill` (시험: `--limit 10` 또는 `--codes 005930,000660`, 다시 받기: `--redo`)
+- 중간에 멈추면(Ctrl+C, 오류) 끝난 종목은 남고, 같은 명령으로 다시 실행하면 남은 종목부터 받는다. 연속 5번 실패하면 멈춘다.
+- 평일 20:10 전에 돌리면 오늘 일봉은 덜 끝난 값이라 저장하지 않는다(`backfill.bar_complete_after`). 애프터마켓이 20:00까지이고 ka10095 체결시간도 19:59:59로 나와서, 그 전 일봉은 다 끝난 값이 아니다.
+- 2026-12-06 10종목 시험: 실패 0, 종목당 키움 4회(일봉 2쪽 + 월봉 1~3쪽)·0.9초 → 전체 약 10,300회·약 40분.
 
 ## 4. 사용하는 키움 API
 
@@ -196,10 +208,10 @@ ka10099 → 전 종목 ka10081(3년) + ka10083(상장 이후) → 지표 계산 
 | api-id | 이름 | URL | 필수 입력값(우리가 넣을 값) | 쓰는 곳 | 단위·주의 |
 | --- | --- | --- | --- | --- | --- |
 | au10001 | 접근토큰 발급 | /oauth2/token | grant_type=client_credentials, appkey, secretkey | 모든 작업 시작 | 응답 expires_dt로 만료 전 갱신 |
-| ka10099 | 종목정보 리스트 | /api/dostk/stkinfo | mrkt_tp(0 코스피, 10 코스닥) | 장 전 | state에 '관리종목', orderWarning(투자유의) |
+| ka10099 | 종목정보 리스트 | /api/dostk/stkinfo | mrkt_tp(0 코스피, 10 코스닥) | 장 전, 백필 | 한 쪽에 전부(코스피 2,489줄, 코스닥 1,837줄). mrkt_tp=0에 ETF·ETN·리츠 등이 섞여 marketCode로 구분. state·auditInfo에 '관리종목' |
 | ka10001 | 주식기본정보 | /api/dostk/stkinfo | stk_cd{ex} | DART 재무 없는 종목 보조 | 매출·영업이익·순이익 억원, 최근 한 해치만 있음. 실제 응답은 명세 표 필드와 맞음(명세 응답 예시는 값이 밀려 있음). **상장주식 flo_stk·유통주식 dstr_stk는 실제로 천주 단위**(명세는 천원·1주) |
-| ka10081 | 주식일봉차트 | /api/dostk/chart | stk_cd{ex}, base_dt(YYYYMMDD), upd_stkpc_tp=1 | 설치, 수정주가 재수집 | 거래대금 백만원, 연속조회로 3년 |
-| ka10083 | 주식월봉차트 | /api/dostk/chart | stk_cd{ex}, base_dt, upd_stkpc_tp=1 | 설치, 월초 | 거래대금 **원**(일봉과 다름) |
+| ka10081 | 주식일봉차트 | /api/dostk/chart | stk_cd{ex}, base_dt(YYYYMMDD), upd_stkpc_tp=1 | 설치, 수정주가 재수집 | 거래대금 백만원. 한 쪽 600줄 → 3년(약 730거래일)은 2쪽 |
+| ka10083 | 주식월봉차트 | /api/dostk/chart | stk_cd{ex}, base_dt, upd_stkpc_tp=1 | 설치, 월초 | 거래대금 **원**(일봉과 다름). 한 쪽 240줄. **1985년 1월 이전 자료는 없음**(삼성전자·현대차 모두 1985-01부터) → 1985년 전에 상장한 종목의 '역사적 신고가'는 1985년 이후 기준 |
 | ka10095 | 지정종목 정보 | /api/dostk/stkinfo | stk_cd{ex}(여러 개를 `|`로 구분) | 장중 풀 조회, 마감, 밤 일봉 | 거래대금 백만원. **한 번에 최대 100개**(101개부터 return_code 5 "허용된 요청 개수를 초과[1634]", 다시 시도해도 안 됨). 주식수 stkcnt는 실제로 천주 단위(명세는 1주) |
 | ka10032 | 거래대금상위 | /api/dostk/rkinfo | mrkt_tp=000, mang_stk_incls=0, stex_tp={ex} | 장중 30초, 마감 | 거래대금 백만원, flu_rt 부호 % |
 | ka90001 | 테마그룹별 | /api/dostk/thme | qry_tp=0, date_tp=1, flu_pl_amt_tp=3, stex_tp={ex} | 장 전 | 과거 날짜 입력 없음(n일 전 기간수익률만) |
@@ -240,7 +252,7 @@ DART(OpenAPI)·네이버는 키움이 아니므로 별도로 정리:
 - WebSocket: 종목 98 + 지수 2 = 100(한도 안). REST 호출 수에는 들어가지 않는다.
 - 장 전: ka10099 2~6쪽 + ka90001 1~3쪽 + ka90002 테마 수(약 200~300, check_themes.py로 확인) ≈ 310회, 0.25초 간격이면 약 80초.
 - 밤: 전 종목 약 2,600 ÷ 100 = 26회(ka10095) + 수정주가 재수집 수십 회 ≈ 80회, 1분 안팎. 월초엔 월봉 2,600회가 더해져 약 11분.
-- 최초 설치: 2,600 × (일봉 2쪽 + 월봉 1~2쪽) ≈ 10,000회, 약 45~60분.
+- 최초 설치: 약 2,570종목 × 4회(일봉 2쪽 + 월봉 1~3쪽) ≈ 10,300회, 약 40분(2026-12-06 10종목 시험 기준 종목당 0.9초).
 
 ### DART (키당 하루 약 20,000건)
 | 항목 | 하루 |
@@ -285,7 +297,12 @@ materials: {good: [...], bad: [...], hold: [...]}   # spec 3장 분류 키워드
 1. ~~ka10095에 `|`로 한 번에 넣을 수 있는 종목 수~~ **완료(2026-12-06, check_watch.py)**: 최대 100개. 101개부터 return_code 5 "허용된 요청 개수를 초과[1634]". `kiwoom.watch_batch: 100`.
 2. ~~20:30 ka10095 일봉에 애프터마켓 체결이 섞이는지~~ **완료(2026-12-06, check_aftermarket.py)**: 2026-12-04 거래대금 상위 5종목의 시·고·저·종·거래량·거래대금이 ka10095와 ka10081에서 KRX·통합 모두 같음(30개 값 전부). 밤 일봉은 ka10095로 받는다. 단, 확인은 주말(장 마감 후 최종값)에 했고 20:30 당일에 다시 본 것은 아니다. 통합 값에는 NXT 체결이 섞인다(0장 주의).
 3. ~~거래소 구분 기본값~~ **완료(2026-12-06)**: KRX로 정함. 이유는 0장 주의.
-4. ka10032 한 쪽에 몇 줄이 오는지. **ETF는 섞인다(2026-12-06 확인: KODEX 200, KODEX 인버스, KODEX 레버리지가 상위 5위 안)** → ETF·ETN·스팩·우선주를 걸러야 하고, 30위를 채우려 몇 쪽이 필요한지 본다. 거르는 기준은 3단계에서 ka10099 응답(시장구분·종목상태·회사분류 등)으로 이 네 가지가 확실히 구분되는지 확인한 뒤 정한다.
+4. ka10032 한 쪽에 몇 줄이 오는지(아직 확인 안 함). **ETF는 섞인다(2026-12-06 확인: KODEX 200, KODEX 인버스, KODEX 레버리지가 상위 5위 안)** → stocks.kind로 걸러 30위를 채운다.
+   **거르는 기준 완료(2026-12-06, ka10099 실제 응답, logic/universe.py)**:
+   - marketCode '0'(거래소)·'10'(코스닥)만 주식. 코스피 목록에 섞여 오는 ETF '8', ETN '60'·'70'·'90', 리츠 '6', 인프라 '2', 뮤추얼펀드 '4'는 제외.
+   - 우선주: 종목코드 끝자리가 '0'이 아님(코스피 107, 코스닥 2). 이름 끝 '우'와 정확히 일치. 이름으로 거르면 '에코글로우'·'성우'가 잘못 걸려서 코드로 거른다.
+   - 스팩: companyClassName '스팩' 또는 이름 규칙(스팩N호·제N호스팩·기업인수목적). 분류값만으로는 '유진스팩10호' 등 4개가 빠지고, '아인스팩씨엔에스'(일반 기업)는 남겨야 해서 둘 다 쓴다.
+   - 결과: 보통주 2,570 / 우선주 109 / 스팩 68 / ETF 1,194 / ETN 360 / 리츠 22 / 인프라 2 / 펀드 1.
 5. 키움 테마 개수(ka90001)와 ka90002 date_tp 없이 호출되는지.
 6. 0J 지수 구독이 100개 한도에 들어가는지, 101개째 등록 시 오류 응답.
 7. ~~ka10001 재무 필드가 실제로 어떤 값으로 오는지~~ **완료(2026-12-06, check_stock_info.py)**: 필드 이름은 명세 표와 맞음. 현재가·고저가·상하한가·거래량·시가총액(억원)·자본금(억원)이 ka10095와 같음. 매출·영업이익·순이익은 억원, 최근 한 해치. 상장주식(flo_stk)·유통주식(dstr_stk)·ka10095 주식수(stkcnt)는 천주 단위(명세와 다름, 주식수×현재가 = 시가총액으로 확인).

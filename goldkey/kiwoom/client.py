@@ -35,7 +35,9 @@ ENDPOINTS: dict[str, str] = {
     "ka10032": "/api/dostk/rkinfo",    # 거래대금상위요청
     "ka10065": "/api/dostk/rkinfo",    # 장중투자자별매매상위요청
     "ka10081": "/api/dostk/chart",     # 주식일봉차트조회요청
+    "ka10083": "/api/dostk/chart",     # 주식월봉차트조회요청
     "ka10095": "/api/dostk/stkinfo",   # 지정종목 정보요청(관심종목, 여러 종목 | 구분)
+    "ka10099": "/api/dostk/stkinfo",   # 종목정보 리스트
     "ka90001": "/api/dostk/thme",      # 테마그룹별요청
     "ka90002": "/api/dostk/thme",      # 테마구성종목요청
 }

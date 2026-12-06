@@ -1,0 +1,86 @@
+"""명령 진입점.
+
+  uv run python -m goldkey init-db
+  uv run python -m goldkey job backfill [--limit N] [--codes 005930,000660] [--redo] [--no-list]
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import sys
+
+from goldkey.config import ConfigError, load_config, load_kiwoom_credentials
+from goldkey.db.store import Store
+from goldkey.kiwoom import KiwoomClient, KiwoomError
+
+
+def _setup_logging() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+async def _backfill(args: argparse.Namespace) -> int:
+    from goldkey.jobs.backfill import BackfillAborted, run_backfill
+
+    cfg = load_config()
+    codes = [c.strip() for c in args.codes.split(",") if c.strip()] if args.codes else None
+    with Store(cfg.db_path) as store:
+        run_id = store.job_start("backfill")
+        status, message = "failed", ""
+        try:
+            async with KiwoomClient(load_kiwoom_credentials(), cfg.kiwoom, exchange=cfg.exchange) as client:
+                res = await run_backfill(client, store, cfg, codes=codes, limit=args.limit, redo=args.redo,
+                                         refresh_list=not args.no_list)
+            status = "ok" if not res.failed else "partial"
+            message = f"done={res.done} failed={len(res.failed)} calls={res.calls}"
+            for code, err in res.failed[:20]:
+                print(f"  실패 {code}: {err}")
+            return 0 if not res.failed else 2
+        except BackfillAborted as exc:
+            message = str(exc)
+            print(f"멈춤: {exc}\n끝난 종목은 저장됐습니다. 원인을 고친 뒤 같은 명령으로 다시 실행하면 이어서 받습니다.")
+            return 1
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            status, message = "stopped", "사용자 중단"
+            print("\n중단: 끝난 종목은 저장됐습니다. 같은 명령으로 다시 실행하면 이어서 받습니다.")
+            return 130
+        finally:
+            store.job_finish(run_id, status, message)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="goldkey")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init-db", help="data/market.db 스키마 만들기")
+    job = sub.add_parser("job", help="일괄 작업")
+    jobs = job.add_subparsers(dest="job", required=True)
+    bf = jobs.add_parser("backfill", help="전 종목 일봉 3년·월봉 상장 이후 받기(이어받기 가능)")
+    bf.add_argument("--limit", type=int, help="이번에 받을 최대 종목 수(시험용)")
+    bf.add_argument("--codes", help="쉼표로 구분한 종목코드만 받기")
+    bf.add_argument("--redo", action="store_true", help="이미 받은 종목도 다시 받기")
+    bf.add_argument("--no-list", action="store_true", help="종목 목록(ka10099) 갱신 생략")
+    args = parser.parse_args(argv)
+
+    _setup_logging()
+    try:
+        if args.cmd == "init-db":
+            cfg = load_config()
+            with Store(cfg.db_path):
+                print(f"스키마 준비 완료: {cfg.db_path}")
+            return 0
+        if args.cmd == "job" and args.job == "backfill":
+            try:
+                return asyncio.run(_backfill(args))
+            except KeyboardInterrupt:
+                print("\n중단: 같은 명령으로 다시 실행하면 이어서 받습니다.")
+                return 130
+    except (ConfigError, KiwoomError) as exc:
+        print(f"실패: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

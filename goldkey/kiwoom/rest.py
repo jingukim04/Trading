@@ -538,3 +538,98 @@ async def watch_info(client: KiwoomClient, codes: list[str]) -> list[WatchRow]:
         )
         for r in _records(pages, "atn_stk_infr", ())
     ]
+
+
+# ---------------------------------------------------------------- ka10099 종목정보 리스트
+@dataclass(frozen=True)
+class ListedStock:
+    code: str
+    name: str
+    market_code: str          # 0 거래소, 10 코스닥, 8 ETF, 60·70·90 ETN, 6 리츠, 2 인프라, 4 뮤추얼펀드 …
+    market_name: str
+    listed_dt: date | None
+    list_count: int | None    # 상장주식수(주)
+    last_price: int | None    # 전일종가(원)
+    state: str                # 예: '증거금40%|담보대출|신용가능', '관리종목', '증거금100%|거래정지'
+    audit_info: str           # 감리구분: 정상, 관리종목, 거래정지, 투자주의 …
+    order_warning: str        # 0 해당없음, 2 정리매매, 3 단기과열, 4 투자위험, 5 투자경고
+    up_name: str              # 업종명
+    up_size_name: str         # 대형주·중형주·소형주
+    company_class: str        # 코스닥만: 우량기업, 벤처기업, 스팩, 외국기업 …
+    nxt_enable: bool
+
+
+_KA10099_FIELDS = ("code", "name", "listCount", "auditInfo", "regDay", "lastPrice", "state", "marketCode",
+                   "marketName", "upName", "upSizeName", "companyClassName", "orderWarning", "nxtEnable")
+
+
+async def stock_list(client: KiwoomClient, market: str = "0", *, max_pages: int = 20) -> list[ListedStock]:
+    """종목정보 리스트(ka10099). market(mrkt_tp): 0 코스피, 10 코스닥, 8 ETF, 60 ETN 등.
+
+    실제 응답(2026-12-06): mrkt_tp=0에는 ETF·ETN·리츠 등도 섞여 오고 marketCode로 구분된다.
+    """
+    pages = await client.call("ka10099", {"mrkt_tp": market}, max_pages=max_pages)
+    return [
+        ListedStock(
+            code=base_code(r.get("code")),
+            name=text(r.get("name")),
+            market_code=text(r.get("marketCode")),
+            market_name=text(r.get("marketName")),
+            listed_dt=_to_date(r.get("regDay")),
+            list_count=to_int(r.get("listCount")),
+            last_price=price(r.get("lastPrice")),
+            state=text(r.get("state")),
+            audit_info=text(r.get("auditInfo")),
+            order_warning=text(r.get("orderWarning")),
+            up_name=text(r.get("upName")),
+            up_size_name=text(r.get("upSizeName")),
+            company_class=text(r.get("companyClassName")),
+            nxt_enable=text(r.get("nxtEnable")).upper() == "Y",
+        )
+        for r in _records(pages, "list", _KA10099_FIELDS)
+    ]
+
+
+# ---------------------------------------------------------------- ka10083 월봉
+_KA10083_FIELDS = _KA10081_FIELDS
+
+
+async def monthly_bars(
+    client: KiwoomClient,
+    code: str,
+    *,
+    base_dt: date | str,
+    adjusted: bool = True,
+    max_pages: int = 30,
+) -> list[DailyBar]:
+    """주식월봉차트조회요청(ka10083). base_dt부터 과거로(상장 이후 끝까지 연속조회), 최근 월이 앞.
+
+    돌려주는 형식은 일봉과 같은 DailyBar이고 date는 그 달 첫 거래일이다.
+    거래대금은 명세상 '원' 단위(일봉의 백만원과 다름)라 그대로 둔다.
+    """
+    if not code:
+        raise ValueError("code 필수")
+    body = {
+        "stk_cd": client.stock_code(code),
+        "base_dt": _yyyymmdd(base_dt),
+        "upd_stkpc_tp": "1" if adjusted else "0",
+    }
+    pages = await client.call("ka10083", body, max_pages=max_pages)
+    bars: list[DailyBar] = []
+    for r in _records(pages, "stk_mth_pole_chart_qry", _KA10083_FIELDS):
+        d = _to_date(r.get("dt"))
+        if d is None:
+            continue
+        bars.append(DailyBar(
+            date=d,
+            open=price(r.get("open_pric")),
+            high=price(r.get("high_pric")),
+            low=price(r.get("low_pric")),
+            close=price(r.get("cur_prc")),
+            volume=to_int(r.get("trde_qty")),
+            value_krw=to_int(r.get("trde_prica")),
+            change=to_int(r.get("pred_pre")),
+            change_sign=text(r.get("pred_pre_sig")),
+            turnover_rate=to_float(r.get("trde_tern_rt")),
+        ))
+    return bars
