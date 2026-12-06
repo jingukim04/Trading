@@ -201,3 +201,24 @@ async def test_empty_rank_live_skips_round(server, fake_time, store):
     assert s.board is before and s.data_src == "rank"
     assert len(store.classify_needed(date(2026, 12, 7))) == n_rows and len(alerts) == n_alerts
     await s.client.aclose()
+
+
+async def test_preopen_never_calls_rank_and_rebuilds_classify(server, fake_time, store):
+    seed_bars(store)
+    # 08:3x 장전 시간외로 잘못 쌓인 줄(거래대금은 있고 등락률 0)
+    store.add_classify_needed(date(2026, 12, 4), [("000004", "라", 1, 0.0, 5 * 10**9, "")])
+    store.conn.execute("UPDATE classify_needed SET first_seen = '2026-12-07T08:31:00+09:00'")
+    store.conn.commit()
+    server.add("ka20001", load_fixture("ka20001"))
+    server.add("ka20001", load_fixture("ka20001"))
+    server.add("ka10051", load_fixture("ka10051"))
+    server.add("ka10051", {"inds_netprps": [], "return_code": 0})
+    pre = datetime(2026, 12, 7, 8, 35, tzinfo=KST)
+    s, snaps, alerts = svc(server, fake_time, store, pre)
+    await s.step()
+    assert [r for r in server.requests if r["api_id"] == "ka10032"] == []     # 장 전에는 순위를 부르지 않음
+    snap = snaps[-1]
+    assert snap.session.phase == "pre" and snap.data_src == "db"
+    assert [r["code"] for r in store.classify_needed(date(2026, 12, 4))] == ["000001", "000002", "000003"]
+    assert alerts == []
+    await s.client.aclose()

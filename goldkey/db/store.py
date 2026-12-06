@@ -453,6 +453,12 @@ class Store:
             "ORDER BY d.value_krw DESC LIMIT ?", (dt, n)).fetchall()
         return date.fromisoformat(dt), [dict(r) for r in rows]
 
+    def drop_classify_seen_after(self, dt: date) -> int:
+        """dt의 분류 필요 중 그다음 날 이후에 쌓인 줄(장 전 응답 등)을 지운다. 그날 장중·장 마감에 쌓인 줄은 둔다."""
+        with self.transaction() as c:
+            return c.execute("DELETE FROM classify_needed WHERE dt = ? AND substr(first_seen, 1, 10) > ?",
+                             (dt.isoformat(), dt.isoformat())).rowcount
+
     def purge_empty_classify_needed(self) -> int:
         """장 전 빈 순위(값이 모두 0)로 잘못 쌓인 분류 필요 줄을 지운다."""
         with self.transaction() as c:

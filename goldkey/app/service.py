@@ -175,6 +175,12 @@ class MarketService:
         def enough(codes: list[str]) -> bool:
             return sum(1 for c in codes if self.kinds.get(c, "common") == "common") >= ld.rank_top
 
+        s = self.session()
+        if s.trading_day and not s.live and self._now().time() < self.cfg.schedule.open:
+            # 장 전(09:00 전)에는 ka10032를 쓰지 않는다: 08:00 뒤에는 오늘 날짜 0 값, 08:30 뒤에는 장전 시간외
+            # 종가매매로 거래대금만 있고 등락률은 0%가 온다(2026-12-07 실측). 항상 마지막 거래일 일봉 DB로.
+            self.load_rank_from_db(replace_after=True)
+            return
         rows = await trade_value_top(self.client, max_pages=ld.rank_max_pages, enough=enough)
         if not rank_usable(rows, ld.rank_top):
             if self.session().live:
@@ -209,7 +215,7 @@ class MarketService:
         if self.rt is not None:
             await self.rt.set_subscriptions(self._wanted_stocks(), ["001", "101"])
 
-    def load_rank_from_db(self) -> None:
+    def load_rank_from_db(self, replace_after: bool = False) -> None:
         """장 전·장 마감 모드에서 순위가 빈 값이면 마지막 거래일 일봉 DB로 상위를 만든다.
         분류 필요는 그 일봉 날짜(마지막 거래일)로 쌓고, 알림은 내지 않는다."""
         ld = self.cfg.leader
@@ -224,6 +230,8 @@ class MarketService:
         self.data_src, self.data_src_day = "db", day
         self._rebuild(alert=False)
         if day is not None:
+            if replace_after:                       # 장 전 응답으로 잘못 쌓인 줄을 DB 기준으로 다시 만든다
+                self.store.drop_classify_seen_after(day)
             self.record_unclassified(day)
         self.updated_at = self._now()
 
