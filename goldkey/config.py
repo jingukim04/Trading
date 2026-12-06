@@ -53,6 +53,8 @@ class LeaderConfig:
     gap_min_chg: float = 2.0
     gap_watch_min: int = 60
     alert_cooldown_sec: int = 60
+    sector_cards: bool = True       # 키움·내 사전 테마가 없는 후보를 업종(stocks.up_name)으로 묶어 카드로 보임
+    sector_can_lead: bool = False   # 업종 카드도 주도 판정·알림·'쉬는 날' 판정에 넣을지(업종은 단위가 커서 기본 끔)
 
 
 @dataclass(frozen=True)

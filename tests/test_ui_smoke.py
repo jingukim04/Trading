@@ -58,3 +58,28 @@ def test_eok_format():
     from goldkey.ui.widgets import eok
     assert eok(981_200_000_000, signed=True) == "+9,812억"
     assert eok(-1_234_500_000_000) == "-1.23조" and eok(None) == "-"
+
+
+def test_sector_card_badge_and_csv_import_dialog(app, tmp_path):
+    from goldkey.db.store import StockRow, Store
+    from goldkey.ui.main_window import MainWindow
+    from goldkey.ui.theme_dict_dialog import ThemeDictDialog
+    quotes = [Quote("000001", "가", 10000, 9.0, 10**11), Quote("000002", "나", 10000, 8.0, 10**11)]
+    board = build_board(quotes, kinds={}, stock_themes={}, theme_names={}, sectors={"000001": "IT 서비스",
+                                                                                      "000002": "IT 서비스"})
+    snap = Snapshot(board=board, session=Session("closed", False, False, date(2026, 12, 4)))
+    cfg = Config(kiwoom=KiwoomConfig(), db_path=tmp_path / "m.db")
+    w = MainWindow(cfg, ui_state_path=tmp_path / "ui.json", start_worker=False)
+    w.on_snapshot(snap)
+    card = next(iter(w.cards.cards.values()))
+    assert "업종: IT 서비스" in card.title.text() and "주도 판정·알림 제외" in card.toolTip()
+    assert w.table.item(0, 6).text() == "업종: IT 서비스"
+    w.close()
+    with Store(tmp_path / "m.db") as st:
+        st.upsert_stocks([StockRow("000001", "가", "KOSPI", "0", "common")])
+        dlg = ThemeDictDialog(st, {})
+        seen = []
+        assert dlg.import_text("종목코드,테마\n가,로봇\n없음,X\n", replace=False,
+                               confirm=lambda m: seen.append(m) or True)
+        assert "추가 1" in seen[0] and "3번째 줄" in seen[0]
+        assert dlg.table.rowCount() == 1 and dlg.changed

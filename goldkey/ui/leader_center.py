@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from goldkey.app.state import Snapshot
-from goldkey.logic.themes import Member, ThemeCard
+from goldkey.logic.themes import Member, ThemeCard, key_name
 from goldkey.ui.widgets import LEAD, MUTED, color_for, eok, pct, won
 
 UNTHEMED_KEY = "__unthemed__"
@@ -99,6 +99,15 @@ class CardWidget(QFrame):
         lead = card.is_leading if card else False
         name = card.name if card else "테마 없음(+4% 이상)"
         tag = badge_html("주도", LEAD) + " " if lead else ""
+        if card and card.kind == "sector":
+            tag += badge_html("업종", "#607d8b") + " "
+            self.setToolTip("키움 테마가 없어 업종(stocks.up_name) 기준으로 묶음. 단위가 커서 관련 없는 종목이 섞일 수 있음"
+                            + ("" if lead else " · 주도 판정·알림 제외(leader.sector_can_lead)"))
+        elif card and card.kind == "my":
+            tag += badge_html("내 사전", "#2e7d32") + " "
+            self.setToolTip("")
+        else:
+            self.setToolTip("")
         value = sum(m.quote.value_krw or 0 for m in members)
         self.title.setText(f"{tag}<b style='font-size:14px'>{name}</b>")
         if members:
@@ -178,7 +187,7 @@ class MemberTable(QTableWidget):
             badges = [b for b, _ in member_badges(m, snap, show_three_beat)]
             if g and not g.watching:
                 badges.append(f"갭 {g.rate:+.1f}% 출발")
-            themes = [snap.theme_names.get(k, k.removeprefix("my:")) for k in m.theme_keys]
+            themes = [key_name(k, snap.theme_names) for k in m.theme_keys]
             theme_txt = ", ".join(themes) + (" (내 사전)" if m.by_my_dict else "")
             vals = [str(m.rank), f"{q.name} {q.code}", won(q.price), pct(q.change_rate), eok(q.value_krw),
                     " ".join(badges), theme_txt]

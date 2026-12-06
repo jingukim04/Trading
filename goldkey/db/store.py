@@ -301,6 +301,19 @@ class Store:
                          ON CONFLICT(code, theme_name, action) DO UPDATE SET memo = excluded.memo,
                          updated_at = excluded.updated_at""", (code, theme_name.strip(), action, memo, now_iso()))
 
+    def import_my_themes(self, rows: list[tuple[str, str, str, str]], *, replace: bool = False) -> None:
+        """(code, theme_name, action, memo) 여러 줄을 한 번에. replace면 기존 사전을 지우고 넣는다."""
+        with self.transaction() as c:
+            if replace:
+                c.execute("DELETE FROM my_theme_dict")
+            c.executemany("""INSERT INTO my_theme_dict (code, theme_name, action, memo, updated_at) VALUES (?, ?, ?, ?, ?)
+                             ON CONFLICT(code, theme_name, action) DO UPDATE SET memo = excluded.memo,
+                             updated_at = excluded.updated_at""",
+                          [(cd, nm.strip(), act, memo, now_iso()) for cd, nm, act, memo in rows])
+
+    def stock_names_kinds(self) -> dict[str, tuple[str, str]]:
+        return {r["code"]: (r["name"], r["kind"]) for r in self.conn.execute("SELECT code, name, kind FROM stocks")}
+
     def delete_my_theme(self, row_id: int) -> None:
         with self.transaction() as c:
             c.execute("DELETE FROM my_theme_dict WHERE id = ?", (row_id,))
@@ -313,6 +326,11 @@ class Store:
         """끼가 있는 종목 → 가장 최근 끼 날짜."""
         return {r["code"]: date.fromisoformat(r["kki_dt"]) for r in self.conn.execute(
             "SELECT code, kki_dt FROM chart_stats WHERE kki = 1 AND kki_dt IS NOT NULL")}
+
+    def stock_sectors(self) -> dict[str, str]:
+        """종목코드 → 업종명(stocks.up_name). 업종 카드용."""
+        return {r["code"]: r["up_name"] for r in self.conn.execute(
+            "SELECT code, up_name FROM stocks WHERE up_name IS NOT NULL AND up_name != ''")}
 
     def stock_kinds(self) -> dict[str, str]:
         return {r["code"]: r["kind"] for r in self.conn.execute("SELECT code, kind FROM stocks")}

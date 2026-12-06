@@ -13,7 +13,7 @@ import asyncio
 import json
 
 import httpx
-from _common import setup_logging
+from _common import require_no_app, setup_logging
 
 from goldkey.config import load_config, load_kiwoom_credentials
 from goldkey.kiwoom.auth import TOKEN_PATH, token_request_body
@@ -69,6 +69,7 @@ async def watch(ws, sec: float) -> str:
 
 
 async def main() -> None:
+    require_no_app()   # WebSocket을 연다: 앱이 켜져 있으면 거부
     setup_logging()
     cfg = load_config()
     creds = load_kiwoom_credentials()

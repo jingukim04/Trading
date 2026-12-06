@@ -75,3 +75,37 @@ def test_changes_and_cooldown():
     assert [c.kind for c in changes(b2, b0)] == ["leading_gone"]
     gate = AlertGate(60)
     assert gate.allow("k", 0) and not gate.allow("k", 59) and gate.allow("k", 60) and gate.allow("j", 1)
+
+
+SECT = {"S1": "IT 서비스", "S2": "IT 서비스", "S3": "IT 서비스", "S4": "IT 서비스", "K1": "전기/전자"}
+
+
+def test_unthemed_go_to_sector_card_not_leading_by_default():
+    quotes = [q("S1", 22.0, 900), q("S2", 10.0, 800), q("S3", 6.0, 700), q("NX", 7.0, 600), q("K1", 5.0, 500)]
+    b = build_board(quotes, kinds={}, stock_themes={"K1": ["T1"]}, theme_names={"T1": "반도체"},
+                    sectors=SECT | {"NX": ""})
+    names = {c.name: c for c in b.cards}
+    sec = names["업종: IT 서비스"]
+    assert sec.kind == "sector" and len(sec.members) == 3 and sec.up_strong == 3
+    assert not sec.is_leading and not b.leading and is_rest_day(b)       # 기본: 주도·알림·쉬는 날 판정 제외
+    assert names["반도체"].kind == "kiwoom"                               # 키움 테마가 있으면 업종보다 먼저
+    assert [m.quote.code for m in b.unthemed] == ["NX"]                   # 업종도 없으면 테마 없음
+    prev = build_board([q("S1", 1.0, 900)], kinds={}, stock_themes={}, theme_names={}, sectors=SECT)
+    assert changes(prev, b) == []                                         # 업종 카드는 알림 없음
+
+
+def test_sector_can_lead_and_switch_off():
+    quotes = [q("S1", 22.0, 900), q("S2", 10.0, 800), q("S3", 6.0, 700)]
+    on = build_board(quotes, kinds={}, stock_themes={}, theme_names={}, sectors=SECT,
+                     cfg=LeaderConfig(sector_can_lead=True))
+    assert on.leading and on.leading[0].name == "업종: IT 서비스"
+    off = build_board(quotes, kinds={}, stock_themes={}, theme_names={}, sectors=SECT,
+                      cfg=LeaderConfig(sector_cards=False))
+    assert off.cards == () and len(off.unthemed) == 3
+
+
+def test_exclude_all_kiwoom_themes_falls_back_to_sector():
+    quotes = [q("K1", 6.0, 900)]
+    b = build_board(quotes, kinds={}, stock_themes={"K1": ["T1"]}, theme_names={"T1": "반도체"},
+                    rules=[MyThemeRule("K1", "반도체", "exclude")], sectors=SECT)
+    assert [c.name for c in b.cards] == ["업종: 전기/전자"]

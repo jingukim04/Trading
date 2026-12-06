@@ -224,7 +224,7 @@ class MainWindow(QMainWindow):
         a_assign = menu.addAction("이 종목을 다른 테마로 넣기…")
         a_excl = None
         card_name = next((c.name for c in self.snap.board.cards if c.key == self.cards.current
-                          and not c.key.startswith("my:")), None)
+                          and c.kind == "kiwoom"), None)
         if card_name:
             a_excl = menu.addAction(f"'{card_name}' 키움 테마에서 빼기")
         a_open = menu.addAction("내 테마 사전 열기")
@@ -254,9 +254,20 @@ class MainWindow(QMainWindow):
 
 
 def run_app() -> int:
+    from goldkey.app.applock import AppAlreadyRunning, AppLock
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     app = QApplication.instance() or QApplication(sys.argv)
-    win = MainWindow(load_config())
-    win.show()
-    return app.exec()
+    lock = AppLock()
+    try:
+        lock.acquire()      # 앱은 하나만(두 번째 앱이 첫 앱의 실시간 연결을 끊지 않게)
+    except AppAlreadyRunning:
+        QMessageBox.warning(None, "주도센터", "주도센터 앱이 이미 켜져 있습니다.")
+        return 1
+    try:
+        win = MainWindow(load_config())
+        win.show()
+        return app.exec()
+    finally:
+        lock.release()

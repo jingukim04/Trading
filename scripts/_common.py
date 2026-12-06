@@ -15,6 +15,14 @@ def setup_logging() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
+def require_no_app() -> None:
+    """WebSocket을 여는 스크립트 첫 줄에서 부른다. 주도센터 앱이 켜져 있으면 실행을 거부한다."""
+    from goldkey.app.applock import app_running
+    if app_running():
+        print("주도센터 앱이 켜져 있어 실시간을 열 수 없습니다(앱이 실시간 연결의 주인). 앱을 끄고 다시 실행하세요.")
+        raise SystemExit(2)
+
+
 def make_client(exchange: str | None = None) -> KiwoomClient:
     cfg = load_config()
     return KiwoomClient(load_kiwoom_credentials(), cfg.kiwoom, exchange=(exchange or cfg.exchange).upper())

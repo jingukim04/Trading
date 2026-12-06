@@ -51,6 +51,7 @@ class MarketService:
         self.flows: dict[str, FlowView] = {}
         self.board: Board = build_board([], kinds={}, stock_themes={}, theme_names={})
         self.kinds: dict[str, str] = {}
+        self.sectors: dict[str, str] = {}
         self.stock_themes: dict[str, list[str]] = {}
         self.theme_names: dict[str, str] = {}
         self.rules: list[MyThemeRule] = []
@@ -98,6 +99,7 @@ class MarketService:
     # ------------------------------------------------------------ 준비
     def load_static(self) -> None:
         self.kinds = self.store.stock_kinds()
+        self.sectors = self.store.stock_sectors()
         self.stock_themes = self.store.stock_themes()
         self.theme_names = self.store.theme_names()
         self.kki = self.store.kki_map()
@@ -181,7 +183,7 @@ class MarketService:
 
     def _default_realtime(self, **kw) -> RealtimeClient:
         return RealtimeClient(self.client.access_token, self.client.refresh_token, self.cfg.kiwoom,
-                              stock_suffix=self.client.stock_code(""), **kw)
+                              stock_suffix=self.client.stock_code(""), owner=True, **kw)
 
     def on_ticks(self, ticks: list[Tick | IndexTick]) -> None:
         for t in ticks:
@@ -229,7 +231,8 @@ class MarketService:
     def _rebuild(self, alert: bool = False) -> None:
         quotes = [self.quotes[c] for c in self.order if c in self.quotes]
         new = build_board(quotes, kinds=self.kinds, stock_themes=self.stock_themes,
-                          theme_names=self.theme_names, rules=self.rules, cfg=self.cfg.leader)
+                          theme_names=self.theme_names, rules=self.rules, cfg=self.cfg.leader,
+                          sectors=self.sectors)
         if alert or self.session().live:
             for ch in changes(self.board if self.board.top else None, new):
                 if self._gate.allow(ch.key, self._mono()):

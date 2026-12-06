@@ -7,7 +7,10 @@
    동률이면 그 테마 후보 합산 거래대금이 큰 쪽, 그다음 테마 키 순.
 4. 카드: 종목 수, 합산 거래대금, 대장주(등락률 1위, 동률이면 거래대금), +leading_chg(5%) 이상 수.
    leading_cnt(3)개 이상이면 '주도'. 카드는 합산 거래대금 순.
-테마가 없는 종목은 '테마 없음'으로 따로 두고 주도 판정에서 뺀다.
+키움·내 사전 테마가 모두 없는 후보는 업종(stocks.up_name)으로 '업종: OOO' 카드에 묶는다(sector_cards).
+업종 카드는 sector_can_lead가 true일 때만 주도 판정(→ 알림·'쉬는 날')에 들어간다(기본 false).
+업종도 없으면 '테마 없음'으로 따로 두고 주도 판정에서 뺀다.
+배정 순서: 내 사전 assign → 키움 테마(exclude 적용) → 업종 → 테마 없음.
 """
 
 from __future__ import annotations
@@ -18,6 +21,26 @@ from dataclasses import dataclass, field
 from goldkey.config import LeaderConfig
 
 MY_PREFIX = "my:"
+SECTOR_PREFIX = "sector:"
+
+
+def key_kind(key: str) -> str:
+    """테마 키 종류: kiwoom / my / sector."""
+    if key.startswith(MY_PREFIX):
+        return "my"
+    if key.startswith(SECTOR_PREFIX):
+        return "sector"
+    return "kiwoom"
+
+
+def key_name(key: str, names: Mapping[str, str]) -> str:
+    """화면에 보일 테마 이름."""
+    kind = key_kind(key)
+    if kind == "my":
+        return key[len(MY_PREFIX):]
+    if kind == "sector":
+        return "업종: " + key[len(SECTOR_PREFIX):]
+    return names.get(key, key)
 
 
 @dataclass(frozen=True)
@@ -57,6 +80,10 @@ class ThemeCard:
     is_leading: bool
 
     @property
+    def kind(self) -> str:
+        return key_kind(self.key)
+
+    @property
     def leader(self) -> Member:
         return self.members[0]
 
@@ -92,7 +119,7 @@ def candidate_themes(code: str, kiwoom: Iterable[str], names: Mapping[str, str],
 
 def build_board(quotes: Iterable[Quote], *, kinds: Mapping[str, str], stock_themes: Mapping[str, list[str]],
                 theme_names: Mapping[str, str], rules: Iterable[MyThemeRule] = (),
-                cfg: LeaderConfig = LeaderConfig()) -> Board:
+                cfg: LeaderConfig = LeaderConfig(), sectors: Mapping[str, str] | None = None) -> Board:
     rules = list(rules)
     commons, excluded = [], []
     for q in quotes:
@@ -106,6 +133,8 @@ def build_board(quotes: Iterable[Quote], *, kinds: Mapping[str, str], stock_them
     members: list[Member] = []
     for i, q in enumerate(top_quotes, start=1):
         keys, mine = candidate_themes(q.code, stock_themes.get(q.code, []), theme_names, rules)
+        if not keys and cfg.sector_cards and sectors and sectors.get(q.code):
+            keys = (SECTOR_PREFIX + sectors[q.code],)
         members.append(Member(q, i, keys, mine))
 
     cands = [m for m in members if (m.quote.change_rate or 0.0) >= cfg.min_chg - 1e-9]
@@ -131,9 +160,9 @@ def build_board(quotes: Iterable[Quote], *, kinds: Mapping[str, str], stock_them
             continue
         ms_sorted = tuple(sorted(ms, key=_leader_key))
         up = sum(1 for m in ms if (m.quote.change_rate or 0.0) >= cfg.leading_chg - 1e-9)
-        name = key[len(MY_PREFIX):] if key.startswith(MY_PREFIX) else theme_names.get(key, key)
-        cards.append(ThemeCard(key, name, ms_sorted, sum(m.quote.value_krw or 0 for m in ms), up,
-                               up >= cfg.leading_cnt))
+        can_lead = key_kind(key) != "sector" or cfg.sector_can_lead
+        cards.append(ThemeCard(key, key_name(key, theme_names), ms_sorted, sum(m.quote.value_krw or 0 for m in ms),
+                               up, can_lead and up >= cfg.leading_cnt))
     cards.sort(key=lambda c: (-c.value_sum_krw, c.key))
     return Board(tuple(members), tuple(cards), tuple(sorted(unthemed, key=_leader_key)), tuple(excluded))
 

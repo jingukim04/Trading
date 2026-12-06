@@ -93,6 +93,36 @@ async def _themes() -> int:
     return 0 if not res.failed else 2
 
 
+def _mythemes(args) -> int:
+    from pathlib import Path
+
+    from goldkey.logic import my_theme_csv as mc
+
+    cfg = load_config()
+    path = Path(args.path)
+    with Store(cfg.db_path) as store:
+        if args.action == "export":
+            rows = store.my_themes()
+            path.write_text(mc.export(rows), encoding="utf-8-sig")   # 엑셀에서 바로 열리게 BOM
+            print(f"내보냄: {path} ({len(rows)}줄)")
+            return 0
+        rows, errors = mc.parse(mc.decode(path.read_bytes()), store.stock_names_kinds())
+        pv = mc.preview(rows, errors, store.my_themes(), replace=args.replace)
+        print(f"추가 {len(pv.add)}, 이미 있음(메모만 덮어씀) {len(pv.update)}, 오류 {len(pv.errors)}"
+              + (" — 기존 사전을 모두 지우고 넣음" if args.replace else ""))
+        for e in pv.errors:
+            print(f"  {e.line}번째 줄: {e.reason}")
+        if not rows:
+            print("넣을 줄이 없습니다.")
+            return 1
+        if not args.yes and input("저장할까요? [y/N] ").strip().lower() != "y":
+            print("취소했습니다.")
+            return 1
+        store.import_my_themes([(r.code, r.theme_name, r.action, r.memo) for r in rows], replace=args.replace)
+        print(f"저장: {len(rows)}줄. 켜져 있는 앱은 [내 테마 사전]을 열었다 닫으면 다시 묶습니다.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="goldkey")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -106,6 +136,11 @@ def main(argv: list[str] | None = None) -> int:
     bf.add_argument("--no-list", action="store_true", help="종목 목록(ka10099) 갱신 생략")
     jobs.add_parser("themes", help="키움 테마 캐시 다시 받기(ka90001 → ka90002, 장 전에 한 번)")
     sub.add_parser("run", help="주도센터 창 띄우기")
+    mt = jobs.add_parser("mythemes", help="내 테마 사전 CSV 가져오기·내보내기(종목코드,테마,동작,메모)")
+    mt.add_argument("action", choices=["import", "export"])
+    mt.add_argument("path", help="CSV 파일 경로")
+    mt.add_argument("--replace", action="store_true", help="가져오기 전에 기존 사전을 모두 지움")
+    mt.add_argument("--yes", action="store_true", help="미리보기 뒤 묻지 않고 바로 저장")
     ind = jobs.add_parser("indicators", help="저장된 일봉·월봉으로 고가 계단·chart_stats 다시 계산(키움 호출 없음)")
     ind.add_argument("--codes", help="쉼표로 구분한 종목코드만")
     args = parser.parse_args(argv)
@@ -122,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
             return run_app()
         if args.cmd == "job" and args.job == "themes":
             return asyncio.run(_themes())
+        if args.cmd == "job" and args.job == "mythemes":
+            return _mythemes(args)
         if args.cmd == "job" and args.job == "indicators":
             return _indicators(args)
         if args.cmd == "job" and args.job == "backfill":

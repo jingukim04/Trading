@@ -132,3 +132,12 @@ def test_kki_saved_and_mapped():
     s.save_chart_stats(st)
     assert s.chart_stats("005930").kki_dt == date(2026, 11, 3)
     assert s.kki_map() == {"005930": date(2026, 11, 3)}
+
+
+def test_import_my_themes_add_and_replace():
+    s = make_store()
+    s.add_my_theme("000001", "A", "assign")
+    s.import_my_themes([("000002", "B", "assign", "m"), ("000001", "A", "assign", "new")])
+    assert [(r["code"], r["memo"]) for r in s.my_themes()] == [("000001", "new"), ("000002", "m")]
+    s.import_my_themes([("000003", "C", "exclude", "")], replace=True)
+    assert [r["code"] for r in s.my_themes()] == ["000003"]

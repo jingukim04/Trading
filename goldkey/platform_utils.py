@@ -58,3 +58,36 @@ def play_sound(kind: str = "alert", *, platform: str | None = None) -> None:
             log.info("소리: %s", kind)
     except Exception as exc:
         log.warning("소리 실패: %s", type(exc).__name__)
+
+
+# ------------------------------------------------------------ 파일 잠금(앱 한 개만, data/app.lock)
+def try_lock_file(fh) -> bool:
+    """열린 파일에 배타 잠금을 기다리지 않고 건다. 잡으면 True, 다른 프로세스가 쥐고 있으면 False.
+    프로세스가 끝나면(비정상 종료 포함) OS가 잠금을 풀어 준다."""
+    if sys.platform == "win32":
+        import msvcrt  # type: ignore[import-not-found]
+        try:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    import fcntl
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def unlock_file(fh) -> None:
+    try:
+        if sys.platform == "win32":
+            import msvcrt  # type: ignore[import-not-found]
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass

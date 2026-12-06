@@ -104,6 +104,10 @@ async def default_connect(url: str) -> Any:
     return await connect(url, open_timeout=10, ping_interval=None, max_size=2**22)
 
 
+class AppOwnsRealtime(RuntimeError):
+    """주도센터 앱이 켜져 있어 다른 프로그램이 실시간을 열 수 없음."""
+
+
 class RealtimeClient:
     def __init__(
         self,
@@ -118,7 +122,13 @@ class RealtimeClient:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
         stock_suffix: str = "",
+        owner: bool = False,
+        app_running: Callable[[], bool] | None = None,
     ) -> None:
+        """owner: 주도센터 앱만 True. False(스크립트 등)이면 앱이 켜져 있을 때 run()이 거부한다
+        (같은 앱키로 두 번째 LOGIN하면 앱의 연결이 끊기므로)."""
+        self._owner = owner
+        self._app_running = app_running
         self._token, self._refresh = token, refresh_token
         self._cfg = cfg
         self._on_ticks, self._on_status = on_ticks, on_status
@@ -157,6 +167,13 @@ class RealtimeClient:
     # ----- 수명 -----
     async def run(self) -> None:
         """stop()까지 접속을 유지한다(끊기면 다시 접속)."""
+        if not self._owner:
+            check = self._app_running
+            if check is None:
+                from goldkey.app.applock import app_running as check
+            if check():
+                raise AppOwnsRealtime("주도센터 앱이 켜져 있어 실시간을 열 수 없습니다(앱이 실시간 연결의 주인). "
+                                      "앱을 끄고 다시 실행하세요.")
         self._stopped = False
         backoff = 2.0
         force_refresh = False

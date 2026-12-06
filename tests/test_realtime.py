@@ -83,7 +83,7 @@ class Harness:
     def client(self, cfg=KiwoomConfig(ws_ping_timeout_sec=5)):
         return RealtimeClient(self.token, self.refresh, cfg, on_ticks=self.ticks.extend,
                               on_status=lambda s, m: self.status.append((s, m)), connect=self.connect,
-                              sleep=self.sleep, clock=lambda: self.t)
+                              sleep=self.sleep, clock=lambda: self.t, owner=True)
 
 
 LOGIN_OK = {"trnm": "LOGIN", "return_code": 0, "return_msg": ""}
@@ -186,3 +186,13 @@ async def test_login_ok_variants(ret):
     rc = h.client()
     await run_until(h, rc, lambda: h.ticks)
     assert h.ticks and h.refreshed == 0
+
+
+async def test_non_owner_refuses_when_app_running():
+    from goldkey.kiwoom.realtime import AppOwnsRealtime
+    h = Harness([[LOGIN_OK]])
+    rc = RealtimeClient(h.token, h.refresh, KiwoomConfig(), on_ticks=h.ticks.extend, connect=h.connect,
+                        sleep=h.sleep, app_running=lambda: True)
+    with pytest.raises(AppOwnsRealtime):
+        await rc.run()
+    assert h.conns == []                                    # 접속도 하지 않음

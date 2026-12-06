@@ -46,6 +46,8 @@ leader:                           # 주도센터(spec.md 4장)
   gap_min_chg: 2.0                # 갭 관찰: 시가가 전일 종가보다 2% 이상 높게 출발
   gap_watch_min: 60               #   장 시작 후 60분 동안 배지 표시
   alert_cooldown_sec: 60          # 같은 알림을 다시 내지 않는 시간
+  sector_cards: true              # 키움 테마·내 사전 테마가 없는 후보는 '업종: OOO' 카드로 보임(stocks.up_name)
+  sector_can_lead: false          # 업종 카드도 주도 판정·알림에 넣을지. 업종은 단위가 커서(IT 서비스 258종목) 기본 끔
 
 schedule:
   premarket_open: "08:00"
