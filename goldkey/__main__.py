@@ -165,6 +165,17 @@ async def _close_job(args: argparse.Namespace) -> int:
                             print(f"  마지막 봉이 {r.prev_day}가 아닌 종목(밤 job daily 확인): "
                                   f"{', '.join(r.last_bar_mismatch[:20])}")
                         _print_issues(r.issues, names)
+                        if r.snap_src:
+                            if r.snap_diffs:
+                                print(f"장 마감 스냅샷({r.prev_day}, {r.snap_src}) 15:30 값이 오늘 기준가와 다른 종목 "
+                                      f"{len(r.snap_diffs)}/{r.snap_checked}:")
+                                for code, nm, sv, b in r.snap_diffs:
+                                    sv_txt = "-" if sv is None else f"{sv:,}"
+                                    print(f"  {code} {nm} 스냅샷 {sv_txt} 기준가 {b:,}")
+                            else:
+                                print(f"장 마감 스냅샷({r.prev_day}, {r.snap_src}) {r.snap_checked}종목 모두 기준가와 같음")
+                        else:
+                            print(f"장 마감 스냅샷({r.prev_day}) 없음: 비교 생략")
                         done, _ = indicators.recompute_all(store, cfg, r.changed or None, progress_every=0) \
                             if r.changed else (0, 0)
                         print(f"지표 다시 계산 {done}종목")

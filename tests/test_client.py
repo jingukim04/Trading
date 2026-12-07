@@ -150,6 +150,15 @@ async def test_order_api_blocked_without_http(client, server, api_id):
     assert server.requests == []
 
 
+async def test_minute_chart_allowed_orders_still_blocked(client, server):
+    from goldkey.kiwoom.client import ENDPOINTS
+    assert ENDPOINTS["ka10080"] == "/api/dostk/chart"                  # 장 마감 뒤 15:30 분봉(2026-12-07 추가)
+    assert not any(k.lower().startswith("kt") for k in ENDPOINTS)
+    server.add("ka10080", {"return_code": 0, "stk_min_pole_chart_qry": []})
+    await client.call("ka10080", {"stk_cd": "005930", "tic_scope": "1", "upd_stkpc_tp": "1"})
+    assert server.requests[-1]["path"] == "/api/dostk/chart"
+
+
 async def test_unknown_api_rejected(client, server):
     with pytest.raises(KiwoomError):
         await client.call("ka99999", {})

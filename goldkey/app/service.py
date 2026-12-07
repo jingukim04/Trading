@@ -15,7 +15,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from goldkey.app.state import FlowView, IndexView, Snapshot
 from goldkey.clock import now_kst
@@ -23,9 +23,9 @@ from goldkey.config import Config
 from goldkey.db.store import Store
 from goldkey.kiwoom import KiwoomClient, KiwoomError
 from goldkey.kiwoom.realtime import IndexTick, RealtimeClient, Tick
-from goldkey.kiwoom.rest import sector_investors, sector_price, trade_value_top, watch_info
+from goldkey.kiwoom.rest import minute_bar_at, sector_investors, sector_price, trade_value_top, watch_info
 from goldkey.logic import badges
-from goldkey.logic.session import DailyOnce, Session, session_at
+from goldkey.logic.session import DailyOnce, Session, previous_trading_day, session_at
 from goldkey.logic.themes import AlertGate, Board, MyThemeRule, Quote, build_board, changes, my_theme_names, resolve
 
 log = logging.getLogger("goldkey.service")
@@ -41,12 +41,24 @@ def kki_rule(ld) -> str:
     return f"최근 {ld.kki_days}거래일 안 거래대금 {ld.kki_value_krw / 1e8:,.0f}억 이상 +{ld.kki_chg:g}% 이상"
 
 
-def rank_usable(rows, top: int) -> bool:
-    """ka10032 응답을 쓸 수 있는지. 장 전에는 오늘 날짜로 값이 모두 0인 행을 준다(2026-12-07 07:35 실측)."""
+def rank_usable(rows, top: int, min_sum_krw: int = 0, kinds: dict[str, str] | None = None) -> bool:
+    """ka10032 응답을 쓸 수 있는지.
+    - 장 전에는 오늘 날짜로 값이 모두 0인 행을 준다(2026-12-07 07:35 실측).
+    - 개장 직후(09:00:02)에는 장 전 값이 남아 보통주 상위 30 거래대금 합이 작다(2026-12-07 실측) → min_sum_krw."""
     head = [r for r in rows if r.code][:top]
     if not head or sum(r.value_krw or 0 for r in rows) == 0:
         return False
-    return any((r.value_krw or 0) > 0 or (r.price or 0) > 0 and (r.change_rate or 0) != 0 for r in head)
+    if not any((r.value_krw or 0) > 0 or (r.price or 0) > 0 and (r.change_rate or 0) != 0 for r in head):
+        return False
+    if min_sum_krw > 0:
+        commons = [r for r in rows if r.code and (kinds or {}).get(r.code, "common") == "common"][:top]
+        if sum(r.value_krw or 0 for r in commons) < min_sum_krw:
+            return False
+    return True
+
+
+def _hhmmss(t) -> str:
+    return t.strftime("%H%M%S")
 
 
 class MarketService:
@@ -70,6 +82,8 @@ class MarketService:
         self.links: dict[str, tuple[str, str | None]] = {}
         self.kki: dict[str, date] = {}
         self.data_src, self.data_src_day = "rank", None
+        self.close_src = ""
+        self._snap_cache: tuple[date, dict | None] | None = None
         self.updated_at: datetime | None = None
         self.notice = ""
         self.rt: RealtimeClient | None = None
@@ -95,19 +109,43 @@ class MarketService:
                            trading_day=s.data_day)
             if g:
                 gaps[m.quote.code] = g
+        indices = tuple(self.indices[c] for c in ("001", "101") if c in self.indices)
+        flows = tuple(self.flows[m] for m in ("KOSPI", "KOSDAQ") if m in self.flows)
+        preopen = self.is_preopen()
+        market_day = None
+        if preopen:          # 장 전에는 오늘 지수 등락률·순매수가 0으로 온다 → 마지막 거래일 장 마감 스냅샷 값
+            snap = self._close_snapshot(s.data_day)
+            if snap and (snap["indices"] or snap["flows"]):
+                market_day = s.data_day
+                indices = tuple(IndexView(i["code"], i["name"], i["value"], i["change_rate"]) for i in snap["indices"])
+                flows = tuple(FlowView(f["market"], f["foreign_krw"], f["inst_krw"], f["indiv_krw"])
+                              for f in snap["flows"])
         return Snapshot(
-            board=self.board, session=s,
-            indices=tuple(self.indices[c] for c in ("001", "101") if c in self.indices),
-            flows=tuple(self.flows[m] for m in ("KOSPI", "KOSDAQ") if m in self.flows),
+            board=self.board, session=s, indices=indices, flows=flows,
             kki=self.kki, gaps=gaps, updated_at=self.updated_at, realtime=self.rt_status,
             realtime_msg=self.rt_msg, theme_cache_dt=self.store.themes_updated(), notice=self.notice,
             theme_names=self.theme_names, stock_themes=self.stock_themes,
             kki_rule=kki_rule(self.cfg.leader), data_src=self.data_src, data_src_day=self.data_src_day,
+            close_src=self.close_src, preopen=preopen, market_day=market_day,
             unclassified=tuple(self.unclassified_rows(s.data_day)),
             my_themes=tuple(sorted(my_theme_names(self.rules, self.links))), links=dict(self.links))
 
     def publish(self) -> None:
         self._emit(self.snapshot())
+
+    def is_preopen(self) -> bool:
+        s = self.session()
+        return s.trading_day and not s.live and self._now().time() < self.cfg.schedule.open
+
+    def _after_close(self) -> datetime:
+        n = self._now()
+        return datetime.combine(n.date(), self.cfg.schedule.close, n.tzinfo) + \
+            timedelta(seconds=self.cfg.schedule.close_grace_sec)
+
+    def _close_snapshot(self, day: date) -> dict | None:
+        if self._snap_cache is None or self._snap_cache[0] != day or self._snap_cache[1] is None:
+            self._snap_cache = (day, self.store.close_snapshot(day))
+        return self._snap_cache[1]
 
     def set_notice(self, text: str) -> None:
         self.notice = text
@@ -176,19 +214,24 @@ class MarketService:
             return sum(1 for c in codes if self.kinds.get(c, "common") == "common") >= ld.rank_top
 
         s = self.session()
-        if s.trading_day and not s.live and self._now().time() < self.cfg.schedule.open:
-            # 장 전(09:00 전)에는 ka10032를 쓰지 않는다: 08:00 뒤에는 오늘 날짜 0 값, 08:30 뒤에는 장전 시간외
-            # 종가매매로 거래대금만 있고 등락률은 0%가 온다(2026-12-07 실측). 항상 마지막 거래일 일봉 DB로.
-            self.load_rank_from_db(replace_after=True)
+        if not s.live:
+            # 장 마감 모드: ka10032 등락률을 직접 쓰지 않는다. 09:00 전에는 오늘 날짜 0 값·장전 시간외 값,
+            # 15:30 뒤에는 애프터마켓 가격 기준이다(2026-12-07 실측).
+            await self.load_closed(replace_after=self.is_preopen())
+            return
+        if self._now().time() < self.cfg.schedule.rank_start:
+            # 개장 직후에는 ka10032가 장 전 값을 준다(09:00:02 실측) → 마지막 거래일 값 유지, 오늘 분류 필요·알림 없음
+            if self.data_src == "rank" or not self.board.top:
+                await self.load_closed(day=previous_trading_day(s.data_day, self.cfg.market.holidays))
             return
         rows = await trade_value_top(self.client, max_pages=ld.rank_max_pages, enough=enough)
-        if not rank_usable(rows, ld.rank_top):
-            if self.session().live:
-                log.warning("ka10032 값이 모두 0: 이번 회차 건너뜀")     # 직전 화면 유지, 분류 필요·알림 없음
-            else:
-                self.load_rank_from_db()
-            return
-        self.data_src, self.data_src_day = "rank", None
+        if not rank_usable(rows, ld.rank_top, ld.rank_min_sum_krw, self.kinds):
+            log.warning("ka10032 값이 비었거나 상위 30 거래대금 합이 %s억 미만: 이번 회차 건너뜀",
+                        f"{ld.rank_min_sum_krw / 1e8:,.0f}")
+            if self.data_src == "rank" and not self.board.top:
+                await self.load_closed(day=previous_trading_day(s.data_day, self.cfg.market.holidays))
+            return                                   # 직전 화면 유지, 분류 필요·알림 없음
+        self.data_src, self.data_src_day, self.close_src = "rank", None, ""
         order, fresh = [], {}
         for r in rows:
             if not r.code or r.code in fresh:
@@ -215,11 +258,116 @@ class MarketService:
         if self.rt is not None:
             await self.rt.set_subscriptions(self._wanted_stocks(), ["001", "101"])
 
-    def load_rank_from_db(self, replace_after: bool = False) -> None:
-        """장 전·장 마감 모드에서 순위가 빈 값이면 마지막 거래일 일봉 DB로 상위를 만든다.
+    async def load_closed(self, *, day: date | None = None, replace_after: bool = False) -> None:
+        """장 마감 모드 화면: 그 거래일 장 마감 스냅샷 → (오늘 15:30 뒤면) ka10080으로 스냅샷 만들기 → 일봉 DB."""
+        s = self.session()
+        day = day or s.data_day
+        snap = self._close_snapshot(day)
+        if snap is None and s.trading_day and day == self._now().date() and self._now() >= self._after_close():
+            try:
+                snap = await self.build_minute_snapshot(day)
+            except KiwoomError as exc:
+                log.warning("장 마감 스냅샷(ka10080) 실패, 일봉 DB로: %s", exc)
+                snap = None
+        if snap is not None and snap["quotes"]:
+            self.load_snapshot(snap, replace_after=replace_after)
+        else:
+            self.load_rank_from_db(replace_after=replace_after, day=day)
+
+    def _set_quotes(self, quotes: list[Quote], src: str, day: date | None, close_src: str = "") -> None:
+        self.quotes = {q.code: q for q in quotes}
+        self.order = [q.code for q in quotes]
+        self.data_src, self.data_src_day, self.close_src = src, day, close_src
+        self._rebuild(alert=False)
+        if day is not None:
+            self.updated_at = self._now()
+
+    def load_snapshot(self, snap: dict, replace_after: bool = False) -> None:
+        """장 마감 스냅샷(15:30 정규장 마지막 값)으로 화면을 만든다. 분류 필요는 그 거래일로, 알림 없음."""
+        day = snap["dt"]
+        qs = [Quote(r["code"], r["name"], r["price"], r["change_rate"], r["value_krw"], open=r.get("open"),
+                    base_price=r.get("base_price")) for r in sorted(snap["quotes"], key=lambda r: r["rank"])]
+        self._set_quotes(qs, "close", day, snap["src"])
+        if replace_after:
+            self.store.drop_classify_seen_after(day)
+        self.record_unclassified(day)
+
+    def _snapshot_rows(self) -> tuple[list[dict], list[dict], list[dict]]:
+        quotes = [{"rank": m.rank, "code": m.quote.code, "name": m.quote.name, "price": m.quote.price,
+                   "change_rate": m.quote.change_rate, "value_krw": m.quote.value_krw, "open": m.quote.open,
+                   "base_price": m.quote.base_price} for m in self.board.top]
+        indices = [{"code": v.code, "name": v.name, "value": v.value, "change_rate": v.change_rate}
+                   for v in self.indices.values()]
+        flows = [{"market": f.market, "foreign_krw": f.foreign_krw, "inst_krw": f.inst_krw, "indiv_krw": f.indiv_krw}
+                 for f in self.flows.values()]
+        return quotes, indices, flows
+
+    def save_live_snapshot(self) -> bool:
+        """A: 15:30 + grace에 실시간으로 받은 상위 30·지수·순매수를 오늘 장 마감 값으로 저장한다."""
+        s = self.session()
+        if not (s.trading_day and self.data_src == "rank" and self.board.top):
+            return False
+        quotes, indices, flows = self._snapshot_rows()
+        self.store.save_close_snapshot(s.data_day, "live", quotes, indices, flows)
+        self._snap_cache = None
+        log.info("장 마감 스냅샷 저장(실시간) %s, %d종목", s.data_day, len(quotes))
+        return True
+
+    async def build_minute_snapshot(self, day: date) -> dict | None:
+        """B: 15:30 뒤에 처음 켰을 때. ka10032로 순서만 받고, 종목마다 ka10080 15:30 이하 마지막 1분봉으로
+        정규장 종가·등락률을 만든다. 거래대금은 ka10032 값(애프터마켓 포함)."""
+        ld = self.cfg.leader
+
+        def enough(codes: list[str]) -> bool:
+            return sum(1 for c in codes if self.kinds.get(c, "common") == "common") >= ld.rank_top
+
+        rows = await trade_value_top(self.client, max_pages=ld.rank_max_pages, enough=enough)
+        if not rank_usable(rows, ld.rank_top, kinds=self.kinds):
+            return None
+        seen: set[str] = set()
+        head = []
+        for r in rows:
+            if r.code and r.code not in seen and self.kinds.get(r.code, "common") == "common":
+                seen.add(r.code)
+                head.append(r)
+        head = head[: ld.rank_top]
+        opens: dict[str, tuple[int | None, int | None]] = {}
+        try:
+            for w in await watch_info(self.client, [r.code for r in head][: self.cfg.kiwoom.watch_batch]):
+                opens[w.code] = (w.open, w.base_price)
+        except KiwoomError as exc:
+            log.warning("ka10095 실패: %s", exc)
+        until = _hhmmss(self.cfg.schedule.close)
+        quotes, missing = [], []
+        for r in head:
+            mb = await minute_bar_at(self.client, r.code, day, until)
+            if mb is None or mb.close is None or mb.change is None:
+                missing.append(r.code)
+                continue
+            base = mb.close - mb.change
+            rate = round(mb.change / base * 100, 2) if base else None
+            op, bp = opens.get(r.code, (None, None))
+            quotes.append({"rank": len(quotes) + 1, "code": r.code, "name": r.name, "price": mb.close,
+                           "change_rate": rate, "value_krw": r.value_krw, "open": op, "base_price": bp or base})
+        if missing:
+            log.warning("15:30 분봉이 없는 종목 %d개(뺌): %s", len(missing), ", ".join(missing))
+        if not quotes:
+            return None
+        if not self.indices:
+            await self.poll_indices()
+        if not self.flows:
+            await self.poll_flows()
+        _, indices, flows = self._snapshot_rows()
+        self.store.save_close_snapshot(day, "minute", quotes, indices, flows)
+        self._snap_cache = None
+        log.info("장 마감 스냅샷 저장(ka10080 15:30 봉) %s, %d종목", day, len(quotes))
+        return self._close_snapshot(day)
+
+    def load_rank_from_db(self, replace_after: bool = False, day: date | None = None) -> None:
+        """장 전·장 마감 모드에서 스냅샷이 없으면 마지막 거래일 일봉 DB로 상위를 만든다.
         분류 필요는 그 일봉 날짜(마지막 거래일)로 쌓고, 알림은 내지 않는다."""
         ld = self.cfg.leader
-        day, rows = self.store.top_value_bars(self.session().data_day, ld.rank_top)
+        day, rows = self.store.top_value_bars(day or self.session().data_day, ld.rank_top)
         order, fresh = [], {}
         for r in rows:
             prev, close = r["prev"], r["close"]
@@ -227,7 +375,7 @@ class MarketService:
             fresh[r["code"]] = Quote(r["code"], r["name"], close, rate, r["value_krw"], open=r["open"], base_price=prev)
             order.append(r["code"])
         self.quotes, self.order = fresh, order
-        self.data_src, self.data_src_day = "db", day
+        self.data_src, self.data_src_day, self.close_src = "db", day, ""
         self._rebuild(alert=False)
         if day is not None:
             if replace_after:                       # 장 전 응답으로 잘못 쌓인 줄을 DB 기준으로 다시 만든다
@@ -264,7 +412,10 @@ class MarketService:
                               stock_suffix=self.client.stock_code(""), owner=True, **kw)
 
     def on_ticks(self, ticks: list[Tick | IndexTick]) -> None:
+        cutoff = _hhmmss(self._after_close())        # 15:31:00 뒤 체결(애프터마켓)은 버린다
         for t in ticks:
+            if getattr(t, "time", "") and len(t.time) == 6 and t.time >= cutoff:
+                continue
             if isinstance(t, IndexTick):
                 old = self.indices.get(t.code)
                 self.indices[t.code] = IndexView(t.code, INDEX_NAMES.get(t.code, t.code),
@@ -346,26 +497,37 @@ class MarketService:
         try:
             if s.live:
                 if self._rt_task is None:
-                    await self._safe(self.poll_indices)
-                    await self._safe(self.poll_flows)
-                    await self._safe(self.poll_rank)
-                    self._last_rank = self._last_flows = t
-                    await self.start_realtime()
-                    self.publish()
-                if t - self._last_rank >= sc.rank_poll_sec:
-                    self._last_rank = t
-                    if self.rt_status != "connected":
-                        await self._safe(self.poll_indices)   # 실시간이 끊겼으면 지수도 REST로
-                    await self._safe(self.poll_rank)
-                    self.publish()
-                if t - self._last_flows >= sc.flows_poll_min * 60:
-                    self._last_flows = t
-                    await self._safe(self.poll_flows)
-                    self.publish()
+                    # 실시간은 오늘 순위를 처음 쓴 뒤에 시작한다(개장 직후 장 전 값·마지막 거래일 종목에 오늘 체결이 섞이지 않게)
+                    if t - self._last_rank >= sc.rank_poll_sec:
+                        self._last_rank = t
+                        await self._safe(self.poll_indices)
+                        if t - self._last_flows >= sc.flows_poll_min * 60:
+                            self._last_flows = t
+                            await self._safe(self.poll_flows)
+                        await self._safe(self.poll_rank)
+                        if self.data_src == "rank" and self.board.top:
+                            await self.start_realtime()
+                        self.publish()
+                else:
+                    if t - self._last_rank >= sc.rank_poll_sec:
+                        self._last_rank = t
+                        if self.rt_status != "connected":
+                            await self._safe(self.poll_indices)   # 실시간이 끊겼으면 지수도 REST로
+                        await self._safe(self.poll_rank)
+                        self.publish()
+                    if t - self._last_flows >= sc.flows_poll_min * 60:
+                        self._last_flows = t
+                        await self._safe(self.poll_flows)
+                        self.publish()
                 if self._supply.check(self._now()):
                     self._alert("수급 확인", "9:50 기관·외국인 가집계 확인 시간입니다", "info")
             else:
                 if self._rt_task is not None:
+                    if s.trading_day and self._now() < self._after_close() and self._now().time() >= sc.close:
+                        return                      # 15:30 종가 단일가 체결을 grace 동안 더 받는다
+                    if s.trading_day and self._now().time() >= sc.close:
+                        await self._safe(self.poll_flows)
+                        self.save_live_snapshot()
                     await self.stop_realtime()
                     self._last_closed = -1e9
                 if t - self._last_closed >= sc.closed_poll_min * 60:

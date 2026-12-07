@@ -159,3 +159,16 @@ def test_theme_links_and_classify_needed():
         ("000001", 3, 3.0, 120), ("000002", 9, 1.0, 50)]
     s.add_my_theme("000001", "보안", "assign")
     assert [r["code"] for r in s.classify_needed(d)] == ["000002"]
+
+
+def test_close_snapshot_roundtrip():
+    s = make_store()
+    assert s.close_snapshot(date(2026, 12, 7)) is None
+    q = [{"rank": 1, "code": "053300", "name": "한국정보인증", "price": 9000, "change_rate": 29.93,
+          "value_krw": 246_200_000_000, "open": 7000, "base_price": 6927}]
+    s.save_close_snapshot(date(2026, 12, 7), "minute", q, [{"code": "001", "name": "코스피", "value": 1.0,
+                                                           "change_rate": 0.5}], [])
+    s.save_close_snapshot(date(2026, 12, 7), "live", q, [], [])     # 같은 날 다시 저장하면 바꿈
+    snap = s.close_snapshot(date(2026, 12, 7))
+    assert snap["src"] == "live" and snap["quotes"] == q and snap["dt"] == date(2026, 12, 7)
+    s.close()

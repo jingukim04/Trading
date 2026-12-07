@@ -44,6 +44,16 @@ def store():
     s.close()
 
 
+def seed_snapshot(store, day=date(2026, 12, 4), src="live"):
+    """마지막 거래일 장 마감 스냅샷(15:30 값). 장 마감 모드 화면은 ka10032 대신 이것을 쓴다."""
+    quotes = [{"rank": i + 1, "code": c, "name": n, "price": p, "change_rate": r, "value_krw": v * 1_000_000,
+               "open": 10300, "base_price": p - d}
+              for i, (c, n, p, d, r, v) in enumerate(x for x in ROWS if x[0] != "069500")]
+    store.save_close_snapshot(day, src, quotes, [{"code": "001", "name": "코스피", "value": 5100.0, "change_rate": 1.5},
+                                                 {"code": "101", "name": "코스닥", "value": 950.0, "change_rate": -0.5}],
+                              [{"market": "KOSPI", "foreign_krw": 3 * 10**11, "inst_krw": -10**11, "indiv_krw": -2 * 10**11}])
+
+
 def serve_closed(server):
     server.add("ka20001", load_fixture("ka20001"))
     server.add("ka20001", load_fixture("ka20001"))
@@ -68,6 +78,7 @@ class FakeRT:
 
 
 def svc(server, fake_time, store, now, rts=None):
+    clock = now if callable(now) else (lambda: now)
     snaps, alerts = [], []
     rts = rts if rts is not None else []
 
@@ -76,7 +87,7 @@ def svc(server, fake_time, store, now, rts=None):
         return rts[-1]
 
     s = MarketService(make_client(server, fake_time), store, Config(kiwoom=KiwoomConfig()),
-                      emit=snaps.append, alert=lambda *a: alerts.append(a), now=lambda: now,
+                      emit=snaps.append, alert=lambda *a: alerts.append(a), now=clock,
                       realtime_factory=factory, monotonic=fake_time.monotonic)
     s.load_static()
     return s, snaps, alerts
@@ -84,6 +95,7 @@ def svc(server, fake_time, store, now, rts=None):
 
 async def test_closed_mode_fills_from_rest_without_realtime(server, fake_time, store):
     serve_closed(server)
+    seed_snapshot(store)
     s, snaps, _ = svc(server, fake_time, store, SUN)
     await s.step()
     snap = snaps[-1]
@@ -93,7 +105,9 @@ async def test_closed_mode_fills_from_rest_without_realtime(server, fake_time, s
     card = snap.board.cards[0]
     assert card.name == "반도체" and card.is_leading and card.leader.quote.code == "000002"
     assert "069500" not in [m.quote.code for m in snap.board.top]
-    assert s.rt is None and server.calls("ka10032")
+    assert s.rt is None and not server.calls("ka10032")          # 장 마감 모드는 ka10032 등락률을 쓰지 않음
+    assert snap.data_src == "close" and snap.data_src_day == date(2026, 12, 4) and snap.close_src == "live"
+    assert not snap.preopen and snap.market_day is None
     g = snap.gaps["000001"]
     assert round(g.rate, 1) == 3.0 and not g.watching             # 장 마감: 배지 대신 정보만
     await s.client.aclose()
@@ -128,6 +142,7 @@ async def test_supply_alert_once_at_0950(server, fake_time, store):
 
 async def test_my_dict_rebuild(server, fake_time, store):
     serve_closed(server)
+    seed_snapshot(store)
     s, snaps, _ = svc(server, fake_time, store, SUN)
     await s.step()
     store.add_my_theme("000004", "로봇", "assign")
@@ -139,6 +154,7 @@ async def test_my_dict_rebuild(server, fake_time, store):
 
 async def test_unclassified_recorded_and_filtered(server, fake_time, store):
     serve_closed(server)
+    seed_snapshot(store)
     s, snaps, _ = svc(server, fake_time, store, SUN)
     await s.step()
     snap = snaps[-1]
@@ -221,4 +237,132 @@ async def test_preopen_never_calls_rank_and_rebuilds_classify(server, fake_time,
     assert snap.session.phase == "pre" and snap.data_src == "db"
     assert [r["code"] for r in store.classify_needed(date(2026, 12, 4))] == ["000001", "000002", "000003"]
     assert alerts == []
+    await s.client.aclose()
+
+
+def serve_market(server):
+    server.add("ka20001", load_fixture("ka20001"))
+    server.add("ka20001", load_fixture("ka20001"))
+    server.add("ka10051", load_fixture("ka10051"))
+    server.add("ka10051", {"inds_netprps": [], "return_code": 0})
+
+
+async def test_open_warmup_before_0901_keeps_last_day(server, fake_time, store):
+    # 09:00:02 순위는 장 전 값(2026-12-07 실측) → 09:01 전에는 ka10032를 부르지 않고 실시간도 시작하지 않음
+    seed_bars(store)
+    serve_market(server)
+    s, snaps, alerts = svc(server, fake_time, store, datetime(2026, 12, 7, 9, 0, 30, tzinfo=KST))
+    await s.step()
+    await s.step()                                                     # 같은 30초 안에서는 다시 안 돎
+    assert not server.calls("ka10032") and s.rt is None
+    snap = snaps[-1]
+    assert snap.session.live and snap.data_src == "db" and snap.data_src_day == date(2026, 12, 4)
+    assert store.classify_needed(date(2026, 12, 7)) == [] and alerts == []
+    await s.client.aclose()
+
+
+SMALL_ROWS = [(c, n, p, d, r, 30) for c, n, p, d, r, _ in ROWS]          # 상위 거래대금 합 1.2억
+
+
+async def test_small_sum_skipped_then_realtime_starts(server, fake_time, store):
+    seed_bars(store)
+    serve_market(server)
+    server.add("ka10032", rank_page(SMALL_ROWS))
+    server.add("ka10032", rank_page(ROWS))
+    server.add("ka10095", watch_page(["000001", "000002", "000003", "000004"]))
+    s, snaps, alerts = svc(server, fake_time, store, datetime(2026, 12, 7, 9, 1, 10, tzinfo=KST))
+    await s.step()
+    assert len(server.calls("ka10032")) == 1 and s.rt is None          # 합이 100억 미만: 쓰지 않음
+    assert s.data_src == "db" and store.classify_needed(date(2026, 12, 7)) == []
+    fake_time.advance(30)
+    server.add("ka20001", load_fixture("ka20001"))
+    server.add("ka20001", load_fixture("ka20001"))
+    await s.step()
+    assert s.data_src == "rank" and s.rt is not None                   # 정상 순위를 쓴 뒤에 실시간 시작
+    assert [r["code"] for r in store.classify_needed(date(2026, 12, 7))][:2] == ["000001", "000002"]
+    await s.client.aclose()
+
+
+async def test_live_snapshot_saved_after_grace_and_used(server, fake_time, store):
+    now = [MON_10]
+    serve_market(server)
+    server.add("ka10032", rank_page(ROWS))
+    server.add("ka10095", watch_page(["000001", "000002", "000003", "000004"]))
+    s, snaps, alerts = svc(server, fake_time, store, lambda: now[0])
+    await s.step()
+    assert s.rt is not None
+    now[0] = datetime(2026, 12, 7, 15, 30, 20, tzinfo=KST)
+    await s.step()                                                     # grace 안: 실시간 유지
+    assert s.rt is not None and store.close_snapshot(date(2026, 12, 7)) is None
+    s.on_ticks([Tick("000003", "153000", 11000, 1000, 10.0, 1, 950000 * 1_000_000, 10300),   # 종가 단일가
+                Tick("000002", "153200", 9000, -1000, -10.0, 1, 999999 * 1_000_000, 10300)])  # 애프터마켓: 버림
+    s._rebuild()
+    now[0] = datetime(2026, 12, 7, 15, 31, 5, tzinfo=KST)
+    server.add("ka10051", load_fixture("ka10051"))
+    server.add("ka10051", {"inds_netprps": [], "return_code": 0})
+    serve_market(server)
+    await s.step()                                                     # grace 끝: 저장하고 실시간 끔
+    assert s.rt is None
+    snap = store.close_snapshot(date(2026, 12, 7))
+    assert snap["src"] == "live"
+    by = {r["code"]: r for r in snap["quotes"]}
+    assert by["000003"]["change_rate"] == 10.0 and by["000002"]["change_rate"] == 7.0
+    assert len(server.calls("ka10032")) == 1                           # 장 마감 뒤 ka10032 안 부름
+    last = snaps[-1]
+    assert last.data_src == "close" and last.close_src == "live" and last.data_src_day == date(2026, 12, 7)
+    await s.client.aclose()
+
+
+def minute_page(rows):
+    return {"return_code": 0, "stk_cd": "x", "stk_min_pole_chart_qry": [
+        {"cur_prc": f"+{p}", "trde_qty": "10", "cntr_tm": t, "open_pric": f"+{p}", "high_pric": f"+{p}",
+         "low_pric": f"+{p}", "pred_pre": f"{d:+d}", "pred_pre_sig": "2"} for t, p, d in rows]}
+
+
+async def test_minute_snapshot_when_started_after_close(server, fake_time, store):
+    serve_market(server)
+    server.add("ka10032", rank_page(ROWS))
+    server.add("ka10095", watch_page(["000001", "000002", "000003", "000004"]))
+    # 000001: 1쪽은 애프터마켓 봉뿐 → 다음 쪽에서 15:30 봉
+    server.add("ka10080", minute_page([("20261207160000", 12000, 2000)]), cont_yn="Y", next_key="k")
+    server.add("ka10080", minute_page([("20261207153000", 10800, 800), ("20261207151900", 10700, 700)]))
+    server.add("ka10080", minute_page([("20261207153000", 11000, 1000)]))
+    server.add("ka10080", minute_page([("20261207153000", 10000, 0)]))
+    server.add("ka10080", minute_page([]))                              # 15:30 봉 없음 → 뺌
+    s, snaps, alerts = svc(server, fake_time, store, datetime(2026, 12, 7, 16, 0, tzinfo=KST))
+    await s.step()
+    snap = store.close_snapshot(date(2026, 12, 7))
+    assert snap["src"] == "minute"
+    assert [(r["code"], r["price"], r["change_rate"]) for r in snap["quotes"]] == [
+        ("000001", 10800, 8.0), ("000002", 11000, 10.0), ("000003", 10000, 0.0)]
+    assert snap["quotes"][0]["value_krw"] == 900000 * 1_000_000        # 거래대금은 ka10032 값
+    body = server.calls("ka10080")[0]["body"]
+    assert body == {"stk_cd": "000001", "tic_scope": "1", "upd_stkpc_tp": "1", "base_dt": "20261207"}
+    assert snap["indices"] and snaps[-1].data_src == "close" and snaps[-1].close_src == "minute"
+    assert alerts == [] and len(server.calls("ka10032")) == 1
+    await s.step()                                                     # 다시 돌아도 스냅샷을 씀(호출 없음)
+    assert len(server.calls("ka10032")) == 1 and len(server.calls("ka10080")) == 5
+    await s.client.aclose()
+
+
+async def test_preopen_indices_from_last_close_snapshot(server, fake_time, store):
+    seed_snapshot(store)
+    serve_market(server)
+    s, snaps, _ = svc(server, fake_time, store, datetime(2026, 12, 7, 8, 35, tzinfo=KST))
+    await s.step()
+    snap = snaps[-1]
+    assert snap.preopen and snap.market_day == date(2026, 12, 4)
+    assert [(i.name, i.change_rate) for i in snap.indices] == [("코스피", 1.5), ("코스닥", -0.5)]
+    assert snap.flows[0].foreign_krw == 3 * 10**11
+    assert snap.data_src == "close" and not server.calls("ka10032")    # 장 전 순위도 지난 거래일 스냅샷
+    await s.client.aclose()
+
+
+async def test_preopen_without_snapshot_marks_preopen(server, fake_time, store):
+    seed_bars(store)
+    serve_market(server)
+    s, snaps, _ = svc(server, fake_time, store, datetime(2026, 12, 7, 8, 35, tzinfo=KST))
+    await s.step()
+    snap = snaps[-1]
+    assert snap.preopen and snap.market_day is None and snap.data_src == "db"
     await s.client.aclose()

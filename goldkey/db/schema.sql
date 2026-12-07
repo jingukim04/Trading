@@ -162,3 +162,14 @@ CREATE TABLE IF NOT EXISTS classify_needed (
     hint        TEXT,                       -- 키움 테마나 업종
     PRIMARY KEY (dt, code)
 ) WITHOUT ROWID;
+
+-- 장 마감 스냅샷(2026-12-07): 15:30 정규장 마지막 값. 15:30 뒤 ka10032 등락률은 애프터마켓 가격이라
+-- 장 마감 모드 화면은 이 값을 쓴다. src: live(앱이 15:30에 켜져 실시간으로 받음) / minute(뒤에 켜서 ka10080 15:30 봉)
+CREATE TABLE IF NOT EXISTS close_snapshots (
+    dt           TEXT PRIMARY KEY,
+    saved_at     TEXT NOT NULL,
+    src          TEXT NOT NULL CHECK (src IN ('live', 'minute')),
+    quotes_json  TEXT NOT NULL,             -- [{rank, code, name, price, change_rate, value_krw, open, base_price}]
+    indices_json TEXT NOT NULL,             -- [{code, name, value, change_rate}]
+    flows_json   TEXT NOT NULL              -- [{market, foreign_krw, inst_krw, indiv_krw}]
+);

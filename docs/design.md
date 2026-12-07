@@ -123,6 +123,7 @@ Trading/
 | my_theme_dict | id, code, theme_name, action(assign/exclude), memo, updated_at | 내 테마 사전. assign 줄의 theme_name들이 **내 테마 목록**. exclude = 그 키움 테마에서 뺌 |
 | theme_links | kiwoom_name, action(link/hide), my_theme, memo, updated_at | PK kiwoom_name(키움 테마 142개 이름이 모두 달라 이름으로 연결). 키움 테마 → 내 테마 연결 또는 숨김. 내 테마와 이름이 같은 키움 테마는 표에 없어도 자동 연결 |
 | classify_needed | dt, code, name, first_seen, best_rank, max_chg, value_krw, hint | PK(dt, code). 그날 거래대금 상위 30(등락률 무관)에 들었는데 내 테마(직접·연결)가 없던 종목. 30초 순위마다 upsert(best_rank 최소, max_chg 최대). hint = 키움 테마 또는 업종 |
+| close_snapshots | dt, saved_at, src(live/minute), quotes_json, indices_json, flows_json | PK(dt). 그날 15:30 정규장 마지막 값(상위 30·지수·순매수). 장 마감 모드·다음 날 장 전 화면이 쓴다(2026-12-07) |
 
 ### 2.2 시세·지표
 | 테이블 | 컬럼 | 키·비고 |
@@ -196,6 +197,8 @@ Trading/
 - 모든 행의 dt가 오늘이 아니면 아무것도 바꾸지 않고 '09:00 뒤에 다시 실행' 안내와 함께 exit 2. 범위 밖(권리락 등 기준가 조정)은 바꾸지 않고 data/regular_close_issues.csv로 보고. 같은 날 다시 돌려도 결과가 같다.
 - **순서**: 월요일 밤 `job daily`가 월요일 봉을 넣어야 화요일 아침 base-close의 '마지막 봉 = 이전 거래일' 조건이 맞는다.
 - 참고(2026-12-07 07:xx 실측): 장 전에도 ka10081은 오늘 날짜 봉(거래량 0, 전일대비 0, 종가 = 기준가)을 미리 준다. 그래서 그 시각 뒤 ka10081로 계산한 next_day 값도 기준가와 같다.
+- base-close는 08:25에도 오늘 기준가가 나와 있었음(2026-12-07). ka10095 `dt`가 그 시각에 이미 오늘이었다.
+- **장 마감 스냅샷 비교**: 이전 거래일의 close_snapshots가 있으면 스냅샷 종목별 15:30 값과 오늘 기준가(= 그날 정규장 종가)를 비교해 다른 종목만 출력한다(DB는 바꾸지 않음). 같으면 'N종목 모두 기준가와 같음' 한 줄. ka10080 15:30 봉(src=minute)과 실시간(src=live)이 정규장 종가와 맞는지 매일 아침 확인하는 용도.
 
 ### 장 전 08:30 (`job premarket`, 작업 스케줄러가 08:25에 실행, 약 2~3분)
 1. 토큰 발급(au10001).
@@ -216,6 +219,13 @@ Trading/
 - **분류 필요**: 거래대금 상위 30(등락률 무관) 중 ①②가 아닌 종목을 그날 날짜로 classify_needed에 쌓는다(장중 30초마다, 장 마감 모드는 마지막 거래일 순위로 한 번). **장 전 빈 순위(2026-12-07)**: 장 전에는 ka10032가 오늘 날짜로 값이 모두 0인 행을 준다. 거래대금 합이 0이거나 상위 행이 모두 0이면 그 응답은 버린다. 장 전·장 마감 모드에서는 마지막 거래일 일봉 DB로 상위 30을 만들고(상태줄 '마지막 거래일(M/D) · DB 기준'), 분류 필요는 그 일봉 날짜로 쌓으며 알림은 내지 않는다. 장중에는 그 회차만 건너뛴다. 앱 시작 때 값이 모두 0인 분류 필요 줄을 지운다. 오른쪽 아래 탭 [뉴스·공시 | 분류 필요 (N)]에서 오른쪽 클릭 '내 테마에 넣기…'(넣으면 바로 다시 묶고 목록에서 빠짐), [CSV 내보내기]. 키움 카드 오른쪽 클릭: '내 테마에 연결…', '숨기기'. [내 테마 사전] 창은 [종목→내 테마]·[키움 테마 연결](142개, 연결·숨김·해제, CSV) 두 탭.
 - **테마 CSV는 모두 data/themes/ 아래(git 제외, 인포스탁 자료는 개인 용도)**: `my_themes.csv`(`job mythemes import|export [경로] [--replace]`, 테마 칸이 빈 줄은 오류가 아니라 '건너뜀'), `theme_links.csv`(`job themelinks import|export [경로] [--replace]`, 형식 `키움테마,내테마,동작(연결/숨김),메모`, 캐시에 없는 키움 테마명·동작 오류·중복은 줄 번호로 오류), `unclassified_YYYYMMDD.csv`(`job unclassified export [--date]`, my_themes 형식에 테마 칸 비움, 메모에 종목명·최고순위·최고등락률·힌트 → 채워서 `job mythemes import`). 프로그램은 네이버·인포스탁 사이트를 자동으로 긁지 않는다(약관).
 - 내 테마 사전은 CSV로 한꺼번에 넣고 뺄 수 있다: `job mythemes import|export 파일.csv [--replace]` 또는 [내 테마 사전] 창의 [CSV 가져오기/내보내기](미리보기: 추가·이미 있음·오류 줄 번호). 형식 `종목코드,테마,동작,메모`(종목명도 됨, 동작 넣기/빼기, UTF-8·BOM·CP949).
+- **개장 직후(2026-12-07)**: 09:00:02 ka10032는 장 전 값(이수페타시스 2위 3.8억 등)을 줬다. `schedule.rank_start`(09:01) 전에는 ka10032를 부르지 않고 마지막 거래일 값(스냅샷 또는 DB)을 유지하며, 오늘 분류 필요·알림이 없다. 09:01 뒤에도 보통주 상위 30 거래대금 합이 `leader.rank_min_sum_krw`(100억) 미만이면 그 회차를 건너뛴다. 실시간(0B·0J)은 오늘 순위를 처음 쓴 뒤에 시작한다.
+- **대장주(2026-12-07)**: 등락률 큰 순 → 거래대금 큰 순. 등락률이 `leader.limit_up_chg`(29.5%) 이상인 상한가끼리는 같은 등락률로 보고 거래대금이 큰 쪽이 대장(파이오링크 +30.00% 131억 < 한국정보인증 +29.93% 2,462억).
+- **장 마감 화면(2026-12-07)**: 15:30 뒤 ka10032 등락률은 애프터마켓 가격 기준이라 장 마감 모드에서는 ka10032 값을 화면에 직접 쓰지 않는다. 순서: 그 거래일 close_snapshots → (없고 오늘 15:31 뒤면) 만들기 → 일봉 DB 상위 30.
+  - A(src=live): 앱이 15:30에 켜져 있으면 `schedule.close_grace_sec`(60초) 동안 실시간을 더 받아 종가 단일가 체결을 반영하고(체결 시각 15:31:00 이후 틱은 버림) 상위 30·지수·순매수를 저장한 뒤 실시간을 끈다.
+  - B(src=minute): 15:30 뒤에 처음 켰으면 ka10032 1회로 순서만 받고, 종목마다 ka10080(1분봉, 수정주가)에서 체결시간이 오늘 15:30:00 이하인 마지막 봉의 현재가·전일대비로 정규장 종가·등락률을 만든다(약 30회). 거래대금은 ka10032 값이라 애프터마켓이 섞인다(상태줄 표시). 시가·기준가는 ka10095.
+  - 상태줄: '장 마감 · 15:30 장 마감 값(M/D)'(B면 '· 거래대금은 애프터마켓 포함').
+- **장 전 지수·순매수(2026-12-07)**: 장 운영일 09:00 전에는 ka20001 등락률 +0.00%, ka10051 순매수 0억이 온다. 이전 거래일 close_snapshots가 있으면 그 지수·순매수를 '(M/D)'와 함께, 없으면 '장 시작 전'으로 표시. 장 전 순위도 이전 거래일 스냅샷을 먼저 쓴다(그 시각 DB 종가는 base-close 전이면 애프터마켓 값).
 - 주도 테마가 없으면 '쉬는 날'을 크게 표시. 주도 테마가 새로 생기거나 없어지거나 대장주가 바뀌면 알림·소리(`alert_cooldown_sec` 60초 안 같은 내용은 다시 안 알림, 상단 토글로 끔).
 - 창 크기·위치·항상 위·알림·소리 토글은 `data/ui_state.json`.
 
@@ -277,6 +287,7 @@ ka10099 → 보통주(약 2,570종목)마다 ka10081(3년) + ka10083(상장 이�
 | au10001 | 접근토큰 발급 | /oauth2/token | grant_type=client_credentials, appkey, secretkey | 모든 작업 시작 | 응답 expires_dt로 만료 전 갱신 |
 | ka10099 | 종목정보 리스트 | /api/dostk/stkinfo | mrkt_tp(0 코스피, 10 코스닥) | 장 전, 백필 | 한 쪽에 전부(코스피 2,489줄, 코스닥 1,837줄). mrkt_tp=0에 ETF·ETN·리츠 등이 섞여 marketCode로 구분. state·auditInfo에 '관리종목' |
 | ka10001 | 주식기본정보 | /api/dostk/stkinfo | stk_cd{ex} | DART 재무 없는 종목 보조 | 매출·영업이익·순이익 억원, 최근 한 해치만 있음. 실제 응답은 명세 표 필드와 맞음(명세 응답 예시는 값이 밀려 있음). **상장주식 flo_stk·유통주식 dstr_stk는 실제로 천주 단위**(명세는 천원·1주) |
+| ka10080 | 주식분봉차트 | /api/dostk/chart | stk_cd{ex}, tic_scope=1, upd_stkpc_tp=1, base_dt | 장 마감 뒤(앱을 15:30 뒤에 처음 켰을 때) 상위 30 | 체결시간 YYYYMMDDHHmmss, 최근 봉이 앞. 15:30:00 이하 마지막 봉 = 정규장 종가(2026-12-07 추가) |
 | ka10081 | 주식일봉차트 | /api/dostk/chart | stk_cd{ex}, base_dt(YYYYMMDD), upd_stkpc_tp=1 | 설치, 수정주가 재수집 | 거래대금 백만원. 한 쪽 600줄 → 3년(약 730거래일)은 2쪽 |
 | ka10083 | 주식월봉차트 | /api/dostk/chart | stk_cd{ex}, base_dt, upd_stkpc_tp=1 | 설치, 월초 | 거래대금 **원**(일봉과 다름). 한 쪽 240줄. **1985년 1월 이전 자료는 없음**(삼성전자·현대차 모두 1985-01부터) → 1985년 전에 상장한 종목의 '역사적 신고가'는 1985년 이후 기준 |
 | ka10095 | 지정종목 정보 | /api/dostk/stkinfo | stk_cd{ex}(여러 개를 `|`로 구분) | 장중 풀 조회, 마감, 밤 일봉 | 거래대금 백만원. **한 번에 최대 100개**(101개부터 return_code 5 "허용된 요청 개수를 초과[1634]", 다시 시도해도 안 됨). 주식수 stkcnt는 실제로 천주 단위(명세는 1주) |
@@ -349,12 +360,13 @@ schedule: {premarket: "08:30", open: "09:00", close: "15:30", close_save: "15:40
            rank_poll_sec: 30, pool_poll_sec: 30, dart_poll_sec: 60, news_poll_min: 5, flows_poll_min: 5, snapshot_min: 10,
            supply_slots: ["09:50", "11:00", "13:00", "15:20"], watch_window: ["09:00", "09:30"], supply_alert: "09:50"}
 leader: {rank_top: 30, rank_max_pages: 3, min_chg: 4.0, leading_chg: 5.0, leading_cnt: 3, min_card_members: 1,
-         kki_value_krw: 100000000000, kki_chg: 29.0, kki_days: 250, theme_source: my_first, sector_cards: true, sector_can_lead: false, gap_min_chg: 2.0, gap_watch_min: 60, alert_cooldown_sec: 60}
+         kki_value_krw: 100000000000, kki_chg: 29.0, kki_days: 250, theme_source: my_first, sector_cards: true, sector_can_lead: false, gap_min_chg: 2.0, gap_watch_min: 60, alert_cooldown_sec: 60,
+         limit_up_chg: 29.5, rank_min_sum_krw: 10000000000}
 backfill: {bar_complete_after: "20:10", aftermarket_start: "2026-09-14"}
 market: {holidays: ["2026-12-25", "2026-12-31", "2027-01-01"]}   # 비어 있으면 휴장일도 평일이면 장중으로 판단
 ui: {always_on_top: true, alerts: true, sound: true, show_three_beat_badge: false}   # 3박자 배지는 7단계 전까지 숨김
 # kiwoom에 추가: auth_error_codes: [8005, 8031, 8103], ws_ping_timeout_sec: 90, ws_backoff_max_sec: 30
-# schedule에 추가: premarket_open "08:00", watch_until "09:30", closed_poll_min 5, ui_batch_ms 200
+# schedule에 추가: premarket_open "08:00", rank_start "09:01", watch_until "09:30", close_grace_sec 60, closed_poll_min 5, ui_batch_ms 200
 three_beat: {m2_days: 490, near_ratio: 0.95, min_history_days: 490, recent_break_days: 10, gc_short: 5, gc_long: 20, gc_within: 3, vol_mult: 2.0, vol_avg_days: 20, value_min_krw: 10000000000, list_threshold: 20}
 finance: {loss_years: 2, exclude_capital_impair: true, exclude_bad_audit: true, exclude_managed: true}
 pool: {max: 400, m2_ratio: 0.85, gc_gap: 1.10, recent_theme_days: 5}
@@ -387,6 +399,8 @@ materials: {good: [...], bad: [...], hold: [...]}   # spec 3장 분류 키워드
 11. 0B·0J 실시간 수신(필드 값·단위, 끊김 복구)은 장중에만 확인된다. 월요일 장중 확인 항목.
 12. **일봉 종가와 애프터마켓(2026-12-06 조사, DB는 아직 그대로)**: KRX 애프터마켓(16:00~20:00)이 2026-09-14에 시작된 뒤로 ka10081·ka10086 일봉 종가(고가·저가·거래량도)는 20시 마지막 체결까지 포함한 값이다. ka10081·ka10086에 정규장만 고르는 입력은 없고(명세), 두 TR 값은 같다. 정규장 종가는 다음 거래일의 기준가(= 현재가 − pred_pre, ka10095 base_pric)로만 얻을 수 있다. 대형주 10종목은 9/14 봉부터 10개 모두 어긋난다(그 전에는 207940·068270의 수정주가 반올림 차이만). 영향과 고치는 방법은 사용자 결정 대기.
     **적용(2026-12-07, `job regular-close`, 2,584회 13.0분)**: 9/14 이후 next_day 141,617봉(그중 값이 실제로 바뀐 봉 116,153), 저가~고가 밖이라 안 고친 봉 160개(35종목, data/regular_close_issues.csv; 9월 91·10월 66·11월 3, 엘앤씨바이오 13·코나아이 10·알파칩스 10 등 거래정지·기준가 조정이 있던 종목). 수정주가 불일치로 건너뛴 종목 2개(206560·317240, 12/2~12/4 가격이 같음). 12/4 봉은 실행 중 키움이 12/7 자리 봉(거래량 0, 종가 = 기준가)을 만든 1,246종목은 next_day(= 기준가)로, 나머지 1,324종목은 ext로 남아 12/7 08:40 `job base-close`가 채운다. 지표 다시 계산.
+    **2026-12-07 아침 `job base-close`**: 08:25에도 오늘 기준가가 나와 있었다(ka10095 dt = 12/7).
+    **덱스터(206560)·TS트릴리온(317240), 2026-12-07 확인**: 둘 다 주식병합(덱스터 2:1, TS트릴리온 5:1)으로 매매거래정지(11/17~12/4, 11/12~12/4) 뒤 12/7 재개. ka10001 상장주식 25,411,736→12,706,000주(액면 1,000원), 29,176,711→5,835,000주(액면 2,500원). 기준가 1,602 = 801×2, 3,985 = 797×5. `job backfill --codes 206560,317240 --redo --no-list`로 일봉·월봉을 수정주가로 다시 받고 지표를 다시 계산(12/4 종가 1,602·3,985, next_day).
 13. **인포스탁 테마 TR(2026-12-07 kiwoom-spec 확인)**: 없다('인포스탁' 검색 결과 없음). 테마 TR은 ka90001·ka90002뿐. 내 테마는 사용자가 영웅문 [0654]·네이버를 보고 직접 CSV로 넣는다.
 14. **끼 기준(2026-12-07 사용자 결정)**: 거래대금 1,000억 이상 + 종가 +29% 이상(`leader.kki_chg: 29.0`). 정규장 종가로 다시 센 표(2026-12-04까지 250거래일, 보통주 2,570):
 

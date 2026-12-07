@@ -50,13 +50,17 @@ leader:                           # 주도센터(spec.md 4장)
   sector_can_lead: false          # 업종 카드도 주도 판정·알림에 넣을지. 업종은 단위가 커서(IT 서비스 258종목) 기본 끔
   theme_source: my_first          # 테마 기준. my_first: 내 테마 → 내 테마에 연결된 키움 테마 → 연결 안 된 키움 테마 → 업종 → 없음
                                   #           my_only: 내 테마와 연결된 키움 테마만 쓰고 나머지는 업종 또는 테마 없음
+  limit_up_chg: 29.5              # 대장주: 이 등락률 이상(상한가)끼리는 같은 등락률로 보고 거래대금 큰 쪽이 대장
+  rank_min_sum_krw: 10000000000   # 장중 보통주 상위 30 거래대금 합이 100억 미만이면 장 전 값으로 보고 그 회차를 안 씀
 
 schedule:
   premarket_open: "08:00"
   open: "09:00"
+  rank_start: "09:01"             # 개장 직후 ka10032가 장 전 값을 주는 동안(09:00:02 실측)은 순위를 쓰지 않음
   watch_until: "09:30"            # 9:00~9:30 관망 구간
   supply_alert: "09:50"           # 수급 확인 알림
   close: "15:30"
+  close_grace_sec: 60             # 15:30 뒤 60초 더 실시간을 받아 종가 단일가를 반영하고 '15:30 장 마감 값'으로 고정
   rank_poll_sec: 30               # 순위·테마 묶음 다시 계산 주기
   flows_poll_min: 5               # 투자자별 순매수 갱신 주기
   closed_poll_min: 5              # 장이 닫혔을 때 다시 받는 주기

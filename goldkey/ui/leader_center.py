@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from goldkey.app.state import Snapshot
 from goldkey.logic.themes import Member, ThemeCard, key_name
-from goldkey.ui.widgets import LEAD, MUTED, color_for, eok, pct, won
+from goldkey.ui.widgets import LEAD, color_for, eok, muted, pct, won
 
 UNTHEMED_KEY = "__unthemed__"
 
@@ -62,17 +62,26 @@ class MarketStrip(QFrame):
             lay.addWidget(self.labels[k])
 
     def update_from(self, snap: Snapshot) -> None:
+        # 장 전: 오늘 지수 등락률·순매수는 0으로 온다. 마지막 거래일 장 마감 값이 있으면 그 날짜를, 없으면 '장 시작 전'
+        day = f" <span style='color:{muted()}'>({snap.market_day.month}/{snap.market_day.day})</span>" \
+            if snap.preopen and snap.market_day else ""
+        before = snap.preopen and snap.market_day is None
+        wait = f"<span style='color:{muted()}'>장 시작 전</span>"
         for iv in snap.indices:
             v = "-" if iv.value is None else f"{iv.value:,.2f}"
-            self.labels[iv.code].setText(
-                f'<b>{iv.name}</b> {v} <span style="color:{color_for(iv.change_rate)}">{pct(iv.change_rate)}</span>')
+            rate = wait if before else f'<span style="color:{color_for(iv.change_rate)}">{pct(iv.change_rate)}</span>'
+            self.labels[iv.code].setText(f"<b>{iv.name}</b> {v} {rate}{day}")
+        if before:
+            for k, label in (("KOSPI", "코스피"), ("KOSDAQ", "코스닥")):
+                self.labels[k].setText(f"<b>{label} 순매수</b> {wait}&nbsp;&nbsp;")
+            return
         for f in snap.flows:
             parts = []
             for name, v in (("외국인", f.foreign_krw), ("기관", f.inst_krw), ("개인", f.indiv_krw)):
                 c = color_for(v / 1e8 if v else 0)
                 parts.append(f'{name} <span style="color:{c}">{eok(v, signed=True)}</span>')
             label = "코스피" if f.market == "KOSPI" else "코스닥"
-            self.labels[f.market].setText(f"<b>{label} 순매수</b> " + " ".join(parts) + "&nbsp;&nbsp;")
+            self.labels[f.market].setText(f"<b>{label} 순매수</b> " + " ".join(parts) + day + "&nbsp;&nbsp;")
 
 
 class CardWidget(QFrame):
@@ -211,7 +220,7 @@ class MemberTable(QTableWidget):
                 if c == 3:
                     it.setForeground(QColor(color_for(q.change_rate)))
                 if c == 5 and g and not g.watching and len(badges) == 1:
-                    it.setForeground(QColor(MUTED))
+                    it.setForeground(QColor(muted()))
                 self.setItem(r, c, it)
 
 
@@ -219,7 +228,7 @@ class NewsPanel(QLabel):
     def __init__(self) -> None:
         super().__init__("뉴스·공시: 5단계 후 표시")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setStyleSheet(f"color:{MUTED}; border:1px dashed #bbb; padding:12px;")
+        self.setStyleSheet(f"color:{muted()}; border:1px dashed #bbb; padding:12px;")
         self.setMinimumHeight(80)
 
 

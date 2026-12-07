@@ -389,6 +389,52 @@ async def daily_bars(
     return bars
 
 
+# ---------------------------------------------------------------- ka10080 분봉
+@dataclass(frozen=True)
+class MinuteBar:
+    at: str                      # 체결시간 YYYYMMDDHHmmss
+    open: int | None
+    high: int | None
+    low: int | None
+    close: int | None            # 현재가(그 분의 종가)
+    volume: int | None           # 주
+    change: int | None           # 전일대비(원, 부호 유지) = 현재가 - 전일종가(기준가)
+
+
+_KA10080_FIELDS = ("cur_prc", "trde_qty", "cntr_tm", "open_pric", "high_pric", "low_pric", "pred_pre", "pred_pre_sig")
+
+
+def _minute_rows(pages: list[dict[str, Any]]) -> list[MinuteBar]:
+    out = []
+    for r in _records(pages, "stk_min_pole_chart_qry", _KA10080_FIELDS):
+        at = text(r.get("cntr_tm"))
+        if len(at) != 14 or not at.isdigit():
+            continue
+        out.append(MinuteBar(at, price(r.get("open_pric")), price(r.get("high_pric")), price(r.get("low_pric")),
+                             price(r.get("cur_prc")), to_int(r.get("trde_qty")), to_int(r.get("pred_pre"))))
+    return out
+
+
+async def minute_bar_at(client: KiwoomClient, code: str, day: date, until: str = "153000",
+                        *, max_pages: int = 5) -> MinuteBar | None:
+    """주식분봉차트조회요청(ka10080, 1분, 수정주가). day의 체결시간이 until(HHmmss) 이하인 마지막 봉.
+
+    최근 봉이 앞에 온다. 장 마감 뒤에는 애프터마켓 봉이 앞쪽에 있어, until 이하 봉이 나올 때까지 연속조회한다.
+    """
+    if not code:
+        raise ValueError("code 필수")
+    ymd = _yyyymmdd(day)
+    limit = ymd + until
+
+    def _found(page: dict[str, Any]) -> bool:
+        return any(b.at <= limit for b in _minute_rows([page]))
+
+    body = {"stk_cd": client.stock_code(code), "tic_scope": "1", "upd_stkpc_tp": "1", "base_dt": ymd}
+    pages = await client.call("ka10080", body, max_pages=max_pages, stop=_found)
+    cands = [b for b in _minute_rows(pages) if b.at[:8] == ymd and b.at <= limit]
+    return max(cands, key=lambda b: b.at) if cands else None
+
+
 # ---------------------------------------------------------------- ka10001 주식기본정보
 @dataclass(frozen=True)
 class StockInfo:

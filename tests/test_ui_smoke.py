@@ -159,3 +159,54 @@ def test_card_text_visible_in_light_and_dark(app, dark):
         w.close()
     finally:
         app.setPalette(old)
+
+
+def _contrast(a, b) -> float:
+    def rl(c):
+        def ch(v):
+            v /= 255
+            return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+        return 0.2126 * ch(c.red()) + 0.7152 * ch(c.green()) + 0.0722 * ch(c.blue())
+    hi, lo = sorted((rl(a), rl(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_gray_and_blue_readable_in_dark(app, dark):
+    from PySide6.QtGui import QColor, QPalette
+
+    from goldkey.ui import widgets as wd
+    old = app.palette()
+    pal = QPalette(old)
+    base = "#232323" if dark else "#ffffff"
+    pal.setColor(QPalette.ColorRole.Base, QColor(base))
+    app.setPalette(pal)
+    try:
+        assert wd.is_dark() == dark
+        if dark:
+            for c in (wd.flat(), wd.muted(), wd.down(), wd.color_for(0.0), wd.color_for(-1.0)):
+                assert _contrast(QColor(c), QColor(base)) >= 4.5, c       # 다크 배경에서 읽힘
+        else:
+            assert (wd.flat(), wd.muted(), wd.down()) == (wd.FLAT, wd.MUTED, wd.DOWN)   # 밝은 모드는 그대로
+    finally:
+        app.setPalette(old)
+
+
+def test_preopen_bar_and_close_guide(app, tmp_path):
+    from dataclasses import replace
+
+    from goldkey.ui.main_window import MainWindow
+    cfg = Config(kiwoom=KiwoomConfig(), db_path=tmp_path / "m.db")
+    w = MainWindow(cfg, ui_state_path=tmp_path / "ui.json", start_worker=False)
+    pre = Session("pre", True, False, date(2026, 12, 4))
+    w.on_snapshot(replace(snapshot(), session=pre, preopen=True))          # 스냅샷 없음 → 장 시작 전
+    assert "장 시작 전" in w.strip.labels["001"].text() and "+0.00%" not in w.strip.labels["001"].text()
+    assert "장 시작 전" in w.strip.labels["KOSPI"].text() and "억" not in w.strip.labels["KOSPI"].text()
+    w.on_snapshot(replace(snapshot(), session=pre, preopen=True, market_day=date(2026, 12, 4),
+                          data_src="close", data_src_day=date(2026, 12, 4), close_src="live"))
+    assert "-5.01%" in w.strip.labels["001"].text() and "(12/4)" in w.strip.labels["001"].text()
+    assert "-9,812억" in w.strip.labels["KOSPI"].text()
+    assert "15:30 장 마감 값(12/4)" in w.guide.text() and "애프터마켓" not in w.guide.text()
+    w.on_snapshot(replace(snapshot(), data_src="close", data_src_day=date(2026, 12, 7), close_src="minute"))
+    assert "15:30 장 마감 값(12/7)" in w.guide.text() and "거래대금은 애프터마켓 포함" in w.guide.text()
+    w.close()

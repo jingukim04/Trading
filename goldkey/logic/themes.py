@@ -114,8 +114,12 @@ class Board:
         return tuple(m for m in self.top if not m.classified)
 
 
-def _leader_key(m: Member) -> tuple:
-    return (-(m.quote.change_rate or 0.0), -(m.quote.value_krw or 0), m.quote.code)
+def leader_key(m: Member, limit_up_chg: float = 29.5) -> tuple:
+    """대장 순서: 등락률 큰 순 → 거래대금 큰 순. 상한가(limit_up_chg 이상)끼리는 같은 등락률로 본다."""
+    rate = m.quote.change_rate or 0.0
+    if rate >= limit_up_chg - 1e-9:
+        rate = limit_up_chg
+    return (-rate, -(m.quote.value_krw or 0), m.quote.code)
 
 
 Links = Mapping[str, tuple[str, str | None]]     # 키움 테마명 → (link|hide, 내 테마)
@@ -202,17 +206,20 @@ def build_board(quotes: Iterable[Quote], *, kinds: Mapping[str, str], stock_them
         best = min(m.theme_keys, key=lambda k: (-count[k], -value[k], k))
         groups.setdefault(best, []).append(m)
 
+    def lkey(m: Member) -> tuple:
+        return leader_key(m, cfg.limit_up_chg)
+
     cards = []
     for key, ms in groups.items():
         if len(ms) < cfg.min_card_members:
             continue
-        ms_sorted = tuple(sorted(ms, key=_leader_key))
+        ms_sorted = tuple(sorted(ms, key=lkey))
         up = sum(1 for m in ms if (m.quote.change_rate or 0.0) >= cfg.leading_chg - 1e-9)
         can_lead = key_kind(key) != "sector" or cfg.sector_can_lead
         cards.append(ThemeCard(key, key_name(key, theme_names), ms_sorted, sum(m.quote.value_krw or 0 for m in ms),
                                up, can_lead and up >= cfg.leading_cnt))
     cards.sort(key=lambda c: (-c.value_sum_krw, c.key))
-    return Board(tuple(members), tuple(cards), tuple(sorted(unthemed, key=_leader_key)), tuple(excluded))
+    return Board(tuple(members), tuple(cards), tuple(sorted(unthemed, key=lkey)), tuple(excluded))
 
 
 # ---------------------------------------------------------------- 바뀜 알림

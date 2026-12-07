@@ -153,3 +153,18 @@ def test_theme_source_must_be_known(tmp_path):
     raw["leader"]["theme_source"] = "my_only"
     p.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
     assert load_config(p).leader.theme_source == "my_only"
+
+
+def test_limit_up_leader_by_value():
+    # 2026-12-07: 파이오링크 +30.00%(131억)와 한국정보인증 +29.93%(2,462억) → 상한가끼리는 거래대금 큰 쪽이 대장
+    themes = {"170790": ["T1"], "053300": ["T1"], "C": ["T1"]}
+    b = board([q("170790", 30.00, 131, "파이오링크"), q("053300", 29.93, 2462, "한국정보인증"), q("C", 12.0, 5000)],
+              themes)
+    assert [m.quote.name for m in b.cards[0].members][:2] == ["한국정보인증", "파이오링크"]
+    assert b.cards[0].members[2].quote.code == "C"              # 상한가 아래는 거래대금이 커도 뒤
+    # 상한가 미만끼리는 등락률 순 그대로
+    b = board([q("A", 29.4, 10), q("B", 20.0, 9999)], {"A": ["T1"], "B": ["T1"]})
+    assert b.cards[0].leader.quote.code == "A"
+    # 기준값은 config
+    b = board([q("A", 30.0, 10), q("B", 25.0, 9999)], {"A": ["T1"], "B": ["T1"]}, cfg=LeaderConfig(limit_up_chg=25.0))
+    assert b.cards[0].leader.quote.code == "B"

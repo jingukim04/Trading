@@ -56,15 +56,19 @@ class LeaderConfig:
     sector_cards: bool = True       # 키움·내 사전 테마가 없는 후보를 업종(stocks.up_name)으로 묶어 카드로 보임
     sector_can_lead: bool = False   # 업종 카드도 주도 판정·알림·'쉬는 날' 판정에 넣을지(업종은 단위가 커서 기본 끔)
     theme_source: str = "my_first"  # my_first: 내 테마 → 연결된 키움 → 연결 안 된 키움 → 업종 / my_only: 연결 안 된 키움 안 씀
+    limit_up_chg: float = 29.5      # 이 등락률 이상(상한가)끼리는 같은 등락률로 보고 거래대금 큰 쪽이 대장
+    rank_min_sum_krw: int = 10_000_000_000  # 장중 보통주 상위 30 거래대금 합이 이보다 작으면 장 전 값으로 보고 안 씀
 
 
 @dataclass(frozen=True)
 class ScheduleConfig:
     premarket_open: time = time(8, 0)
     open: time = time(9, 0)
+    rank_start: time = time(9, 1)   # 개장 직후 이 시각 전에는 ka10032가 장 전 값을 줘서 쓰지 않음(2026-12-07 09:00:02 실측)
     watch_until: time = time(9, 30)
     supply_alert: time = time(9, 50)
     close: time = time(15, 30)
+    close_grace_sec: int = 60       # 15:30 뒤 이만큼 실시간을 더 받아 종가 단일가 체결을 반영하고 장 마감 스냅샷 저장
     rank_poll_sec: int = 30
     flows_poll_min: int = 5
     closed_poll_min: int = 5

@@ -167,3 +167,21 @@ async def test_daily_before_2010_excludes_today(server, fake_time, store):
     assert r.today_excluded and r.target_day == D(2026, 12, 4)
     # 이미 12/4까지 있으니 건너뜀 → 오늘 봉 없음
     assert D(2026, 12, 7) not in store.daily_close_meta("000001")
+
+
+async def test_base_close_compares_close_snapshot(server, fake_time, store):
+    # 12/4 장 마감 스냅샷(15:30 값)과 12/7 아침 기준가를 비교: 다른 종목만 보고, DB는 기준가로만 고침
+    q = lambda code, name, price: {"rank": 1, "code": code, "name": name, "price": price, "change_rate": 1.0,  # noqa: E731
+                                   "value_krw": 1, "open": None, "base_price": None}
+    store.save_close_snapshot(D(2026, 12, 4), "minute", [q("000001", "가", 10350), q("000002", "나", 10500)], [], [])
+    server.add("ka10095", watch([("000001", 10350, "20261207"), ("000002", 10400, "20261207")]))
+    r = await run_base_close(make_client(server, fake_time), store, CFG, now=lambda: MON_0840)
+    assert r.snap_src == "minute" and r.snap_checked == 2
+    assert r.snap_diffs == [("000002", "나", 10500, 10400)]
+    assert store.daily_close_meta("000002")[D(2026, 12, 4)][0] == 10400
+
+
+async def test_base_close_without_snapshot_skips_compare(server, fake_time, store):
+    server.add("ka10095", watch([("000001", 10350, "20261207"), ("000002", 10400, "20261207")]))
+    r = await run_base_close(make_client(server, fake_time), store, CFG, now=lambda: MON_0840)
+    assert r.snap_src == "" and r.snap_diffs == []

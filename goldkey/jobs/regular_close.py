@@ -145,10 +145,28 @@ class BaseCloseResult:
     changed: list[str] = field(default_factory=list)
     calls: int = 0
     seconds: float = 0.0
+    snap_src: str = ""                       # 전 거래일 장 마감 스냅샷(close_snapshots)이 있으면 live/minute
+    snap_checked: int = 0                    # 스냅샷 종목 중 오늘 기준가와 비교한 수
+    snap_diffs: list[tuple[str, str, int | None, int]] = field(default_factory=list)  # (코드, 이름, 스냅샷 값, 기준가)
 
     @property
     def nothing_today(self) -> bool:
         return self.targets > 0 and self.not_today == self.targets
+
+
+def compare_snapshot(res: BaseCloseResult, snap: dict | None, base: dict[str, int]) -> None:
+    """전 거래일 장 마감 스냅샷의 15:30 값과 오늘 기준가(= 전 거래일 정규장 종가)를 종목별로 비교한다.
+    다른 종목만 res.snap_diffs에 남긴다. DB는 바꾸지 않는다."""
+    if not snap:
+        return
+    res.snap_src = snap["src"]
+    for q in snap["quotes"]:
+        b = base.get(q["code"])
+        if b is None:
+            continue
+        res.snap_checked += 1
+        if q.get("price") != b:
+            res.snap_diffs.append((q["code"], q.get("name") or "", q.get("price"), b))
 
 
 async def run_base_close(client: KiwoomClient, store: Store, cfg: Config, *,
@@ -180,6 +198,7 @@ async def run_base_close(client: KiwoomClient, store: Store, cfg: Config, *,
     if res.nothing_today:
         res.calls, res.seconds = client.request_count - calls0, time.monotonic() - t0
         return res                                  # 하나도 바꾸지 않음
+    compare_snapshot(res, store.close_snapshot(prev), dict(pending))
     with store.transaction() as conn:
         for code, base in pending:
             last = store.daily(code, limit=1)

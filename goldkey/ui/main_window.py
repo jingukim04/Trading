@@ -43,7 +43,7 @@ from goldkey.ui.leader_center import (
     closed_day_text,
 )
 from goldkey.ui.theme_dict_dialog import ThemeDictDialog
-from goldkey.ui.widgets import LEAD, MUTED, UiState
+from goldkey.ui.widgets import UiState, lead, muted
 
 log = logging.getLogger("goldkey.ui")
 
@@ -111,12 +111,12 @@ class MainWindow(QMainWindow):
 
         self.rest = QLabel()
         self.rest.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.rest.setStyleSheet(f"font-size:18px; font-weight:bold; color:{LEAD}; padding:4px;")
+        self.rest.setStyleSheet(f"font-size:18px; font-weight:bold; color:{lead()}; padding:4px;")
         self.rest.hide()
         lay.addWidget(self.rest)
 
         self.notice = QLabel()
-        self.notice.setStyleSheet(f"color:{MUTED};")
+        self.notice.setStyleSheet(f"color:{muted()};")
         lay.addWidget(self.notice)
 
         split = QSplitter(Qt.Orientation.Vertical)
@@ -185,12 +185,18 @@ class MainWindow(QMainWindow):
             d = snap.data_src_day or s.data_day
             head = "<b>장 마감</b>" if s.phase == "closed" else f"<b>{s.label}</b>"
             guide = f"{head} · 마지막 거래일({d.month}/{d.day}) · DB 기준"
+        elif snap.data_src == "close":
+            d = snap.data_src_day or s.data_day
+            head = "<b>장 마감</b>" if s.phase == "closed" else f"<b>{s.label}</b>"
+            guide = f"{head} · 15:30 장 마감 값({d.month}/{d.day})"
+            if snap.close_src == "minute":
+                guide += f" <span style='color:{muted()}'>· 거래대금은 애프터마켓 포함</span>"
         self.guide.setText(guide)
         upd = snap.updated_at.strftime("%H:%M:%S") if snap.updated_at else "-"
         cache = f"테마 캐시 {snap.theme_cache_dt:%m/%d}" if snap.theme_cache_dt else "테마 캐시 없음"
         rt_tip = RT_TEXT.get(snap.realtime, snap.realtime) + (f" — {snap.realtime_msg}" if snap.realtime_msg else "")
         self.status.setText(f"마지막 갱신 {upd} · {cache} · "
-                            f"<span style='color:{RT_COLOR.get(snap.realtime, MUTED)}'>●</span> {rt_tip}")
+                            f"<span style='color:{RT_COLOR.get(snap.realtime, muted())}'>●</span> {rt_tip}")
         self.notice.setText(snap.notice)
         self.notice.setVisible(bool(snap.notice))
         if snap.board.top and not snap.board.leading:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -458,6 +459,25 @@ class Store:
         with self.transaction() as c:
             return c.execute("DELETE FROM classify_needed WHERE dt = ? AND substr(first_seen, 1, 10) > ?",
                              (dt.isoformat(), dt.isoformat())).rowcount
+
+    # ------------------------------------------------------------ 장 마감 스냅샷
+    def save_close_snapshot(self, dt: date, src: str, quotes: list[dict], indices: list[dict],
+                            flows: list[dict]) -> None:
+        """그날 15:30 정규장 마지막 값을 저장한다(같은 날 다시 저장하면 바꿈)."""
+        with self.transaction() as c:
+            c.execute("INSERT OR REPLACE INTO close_snapshots (dt, saved_at, src, quotes_json, indices_json, flows_json) "
+                      "VALUES (?, ?, ?, ?, ?, ?)",
+                      (dt.isoformat(), now_iso(), src, json.dumps(quotes, ensure_ascii=False),
+                       json.dumps(indices, ensure_ascii=False), json.dumps(flows, ensure_ascii=False)))
+
+    def close_snapshot(self, dt: date) -> dict | None:
+        """{dt, saved_at, src, quotes, indices, flows} 또는 None."""
+        r = self.conn.execute("SELECT * FROM close_snapshots WHERE dt = ?", (dt.isoformat(),)).fetchone()
+        if r is None:
+            return None
+        return {"dt": date.fromisoformat(r["dt"]), "saved_at": r["saved_at"], "src": r["src"],
+                "quotes": json.loads(r["quotes_json"]), "indices": json.loads(r["indices_json"]),
+                "flows": json.loads(r["flows_json"])}
 
     def purge_empty_classify_needed(self) -> int:
         """장 전 빈 순위(값이 모두 0)로 잘못 쌓인 분류 필요 줄을 지운다."""
