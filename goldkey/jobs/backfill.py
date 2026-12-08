@@ -151,6 +151,8 @@ async def run_backfill(
     for i, stock in enumerate(pending, start=1):
         try:
             d_raw = await daily_bars(client, stock.code, base_dt=today, since=since, max_pages=bf.daily_max_pages)
+            # 수정 전 종가 1쪽(600봉, 애프터마켓 시작일 포함): 수정주가 pred_pre가 수정 전 값이라 정규장 종가 계산에 씀
+            d_unadj = await daily_bars(client, stock.code, base_dt=today, adjusted=False, max_pages=1)
             m_raw = await monthly_bars(client, stock.code, base_dt=today, max_pages=bf.monthly_max_pages)
         except (KiwoomError, ValueError) as exc:
             consecutive_errors += 1
@@ -163,8 +165,9 @@ async def run_backfill(
         consecutive_errors = 0
 
         # 정규장 종가로 고친다(오늘 덜 끝난 봉도 전날 정규장 종가 계산엔 쓰고, 저장은 complete_bars 기준).
-        from goldkey.jobs.regular_close import keep_base, to_raw
-        fixed_all, close_issues = fix_series(to_raw(d_raw), bf.aftermarket_start, stock.code)
+        from goldkey.jobs.regular_close import keep_base, to_raw, unadj_map
+        fixed_all, close_issues = fix_series(to_raw(d_raw), bf.aftermarket_start, stock.code,
+                                             unadj=unadj_map(d_unadj))
         keep = {b.date for b in complete_bars([fb.bar for fb in fixed_all], run_now, bf.bar_complete_after)}
         fixed = keep_base([fb for fb in fixed_all if fb.bar.date in keep], store.daily_close_meta(stock.code))
         result.close_issues += [x for x in close_issues if x.date in keep]

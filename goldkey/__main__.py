@@ -113,7 +113,7 @@ def _print_issues(issues, names: dict[str, str]) -> None:
 async def _close_job(args: argparse.Namespace) -> int:
     from goldkey.jobs import indicators
     from goldkey.jobs.daily import run_daily
-    from goldkey.jobs.regular_close import run_base_close, run_regular_close
+    from goldkey.jobs.regular_close import run_adj_close, run_base_close, run_regular_close, write_adj_report
 
     cfg = load_config()
     codes = [c.strip() for c in args.codes.split(",") if c.strip()] if getattr(args, "codes", None) else None
@@ -143,6 +143,28 @@ async def _close_job(args: argparse.Namespace) -> int:
                         print(f"일봉이 없는 종목 {len(r.need_backfill)}개(새 상장 등) → job backfill로 받기")
                     _print_issues(r.issues, names)
                     message = f"new={r.new_bars} fixed={r.fixed_bars} failed={len(r.failed)} calls={r.calls}"
+                    rc = 0 if not r.failed else 2
+                elif args.job == "adj-close":
+                    r = await run_adj_close(client, store, cfg, codes=codes, apply=args.apply)
+                    write_adj_report(r, names)
+                    kinds = {}
+                    for c in r.changes:
+                        k = f"{c.old_src}→{c.new_src}"
+                        kinds[k] = kinds.get(k, 0) + 1
+                    print(f"\n끝: 대상 {r.targets} · 조회 {r.scanned} · 수정 이벤트 종목 {len(r.events)} · "
+                          f"바뀔 봉 {len(r.changes)} ({', '.join(f'{k} {v}' for k, v in sorted(kinds.items())) or '-'}) · "
+                          f"새 식으로도 범위 밖 {len(r.still_out)} · 다시 백필 필요 {len(r.adj_changed)} · "
+                          f"실패 {len(r.failed)} · 키움 호출 {r.calls}회 · {r.seconds / 60:.1f}분")
+                    print("  → data/adj_close_report.csv" + ("" if args.apply else " (조사만, DB는 그대로)"))
+                    for code, why in r.failed:
+                        print(f"  실패 {code} {names.get(code, '')} {why}")
+                    if r.adj_changed:
+                        print(f"  수정주가가 DB와 다름(job backfill --codes {','.join(r.adj_changed[:20])} --redo)")
+                    if args.apply and r.changes:
+                        changed = sorted({c.code for c in r.changes})
+                        done, _ = indicators.recompute_all(store, cfg, changed, progress_every=0)
+                        print(f"반영 {r.applied}봉 · 지표 다시 계산 {done}종목")
+                    message = f"events={len(r.events)} changes={len(r.changes)} applied={r.applied}"
                     rc = 0 if not r.failed else 2
                 elif args.job == "regular-close":
                     r = await run_regular_close(client, store, cfg, codes=codes, redo=args.redo)
@@ -313,6 +335,10 @@ def main(argv: list[str] | None = None) -> int:
     rc = jobs.add_parser("regular-close", help="한 번: 애프터마켓 시작일 이후 일봉 종가를 정규장 종가로 고침")
     rc.add_argument("--codes", help="쉼표로 구분한 종목코드만")
     rc.add_argument("--redo", action="store_true", help="이미 고친 종목도 다시")
+    ac = jobs.add_parser("adj-close", help="수정 이벤트(증자·분할·병합) 종목의 정규장 종가를 수정 전 종가로 다시 계산"
+                                          "(기본은 조사만, data/adj_close_report.csv)")
+    ac.add_argument("--codes", help="쉼표로 구분한 종목코드만")
+    ac.add_argument("--apply", action="store_true", help="DB에 반영하고 바뀐 종목 지표 다시 계산")
     jobs.add_parser("base-close", help="아침: 마지막 봉 종가를 ka10095 기준가(정규장 종가)로, 지표 계산")
     tl = jobs.add_parser("themelinks", help="키움 테마 연결표 CSV(키움테마,내테마,동작,메모)")
     tl.add_argument("action", choices=["import", "export"])
@@ -346,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
             return auto.main(args.kind, load_config())
         if args.cmd == "job" and args.job == "themes":
             return asyncio.run(_themes())
-        if args.cmd == "job" and args.job in ("daily", "regular-close", "base-close"):
+        if args.cmd == "job" and args.job in ("daily", "regular-close", "base-close", "adj-close"):
             return asyncio.run(_close_job(args))
         if args.cmd == "job" and args.job == "themelinks":
             return _themelinks(args)

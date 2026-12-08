@@ -106,9 +106,12 @@ MON_0840 = datetime(2026, 12, 7, 8, 40, tzinfo=KST)
 
 
 async def test_regular_close_fixes_ext_and_skips_adjusted(server, fake_time, store):
-    server.add("ka10081", ka10081([("20261207", 10500, +150), ("20261204", 10300, -200),
-                                   ("20261203", 10400, +300), ("20261202", 10000, 0)]))
-    server.add("ka10081", ka10081([("20261204", 5150, -100), ("20261203", 5200, 0)]))   # 액면분할 등: 값이 다름
+    rows1 = [("20261207", 10500, +150), ("20261204", 10300, -200), ("20261203", 10400, +300), ("20261202", 10000, 0)]
+    server.add("ka10081", ka10081(rows1))
+    server.add("ka10081", ka10081(rows1))                                                  # 수정 전 = 같음
+    rows2 = [("20261204", 5150, -100), ("20261203", 5200, 0)]
+    server.add("ka10081", ka10081(rows2))                                  # 액면분할 등: 값이 다름
+    server.add("ka10081", ka10081(rows2))
     r = await run_regular_close(make_client(server, fake_time), store, CFG, now=lambda: MON_0840)
     m = store.daily_close_meta("000001")
     assert m[D(2026, 12, 2)][:3] == (10100, 10000, "next_day")       # 10400-300
@@ -217,3 +220,49 @@ async def test_daily_reports_codes_still_failing(server, fake_time, store):
                         sleep=sleep)
     assert r.retried == 1 and r.retried_ok == 0
     assert [c for c, _ in r.failed] == ["000001"] and "일시 오류" in r.failed[0][1]
+
+
+def test_fix_series_with_unadjusted_closes():
+    # 케이아이이(009140) 실측 9/28~9/29: 수정주가는 원래의 1/2, pred_pre는 수정 전 값(두 응답이 같음)
+    adj = [RawBar(bar(D(2026, 9, 28), 10875, low=10600, high=11100), -400),
+           RawBar(bar(D(2026, 9, 29), 9910, low=9250, high=10875), -1980)]
+    unadj = {D(2026, 9, 28): 21750, D(2026, 9, 29): 19820}
+    old, issues = fix_series(adj, code="009140")
+    assert old[0].close_src == "ext" and issues[0].estimate == 11890      # 예전 식: 범위 밖
+    new, issues = fix_series(adj, code="009140", unadj=unadj)
+    assert (new[0].bar.close, new[0].close_src) == (10900, "next_day") and issues == []   # (19820+1980)×½
+    # 유니슨(018000): 병합으로 수정주가가 원래의 5배
+    adj = [RawBar(bar(D(2026, 9, 29), 5700, low=5630, high=6160), -92),
+           RawBar(bar(D(2026, 9, 30), 5620, low=5430, high=5715), -13)]
+    new, _ = fix_series(adj, unadj={D(2026, 9, 29): 1140, D(2026, 9, 30): 1124})
+    assert new[0].bar.close == 5685                                         # (1124+13)×5
+    # 수정 전과 같거나 unadj가 없으면 예전 식 그대로
+    same, _ = fix_series(adj, unadj={D(2026, 9, 30): 5620})
+    assert same[0].bar.close == 5620 + 13
+
+
+def serve_adj(server):
+    # 000001: 12/7 앞에 2:1 분할 같은 수정 이벤트 → 수정 전 종가는 DB(수정 종가)의 2배, pred_pre는 수정 전 값
+    server.add("ka10081", ka10081([("20261207", 21000, +600), ("20261204", 20600, -800), ("20261203", 20800, +1600),
+                                   ("20261202", 20000, 0)]))                                # 000001 수정 전
+    server.add("ka10081", ka10081([("20261207", 10500, +600), ("20261204", 10300, -800), ("20261203", 10400, +1600),
+                                   ("20261202", 10000, 0)]))                                # 000001 수정주가
+    server.add("ka10081", ka10081([("20261204", 10300, -100), ("20261203", 10400, 0)]))      # 000002 수정 전 = DB
+
+
+async def test_adj_close_dry_run_then_apply(server, fake_time, store):
+    from goldkey.jobs.regular_close import run_adj_close
+    store.set_daily_close("000001", D(2026, 12, 3), 11200, "next_day")        # 예전 식 값(틀림)
+    store.set_daily_close("000001", D(2026, 12, 4), 10300, "base")            # 아침 기준가: 손대지 않음
+    serve_adj(server)
+    r = await run_adj_close(make_client(server, fake_time), store, CFG, now=lambda: MON_0840)
+    assert r.events == ["000001"] and r.scanned == 2 and len(server.calls("ka10081")) == 3
+    got = {(c.date, c.old_close, c.old_src, c.new_close, c.new_src) for c in r.changes}
+    assert got == {(D(2026, 12, 2), 10000, "ext", 9600, "next_day"),         # (20800-1600)×½
+                   (D(2026, 12, 3), 11200, "next_day", 10700, "next_day")}   # (20600+800)×½
+    assert store.daily_close_meta("000001")[D(2026, 12, 3)][0] == 11200       # 조사만: DB 그대로
+    serve_adj(server)
+    r2 = await run_adj_close(make_client(server, fake_time), store, CFG, apply=True, now=lambda: MON_0840)
+    m = store.daily_close_meta("000001")
+    assert r2.applied == 2 and m[D(2026, 12, 3)][:3] == (10700, 10400, "next_day")
+    assert m[D(2026, 12, 4)][:3] == (10300, 10300, "base")

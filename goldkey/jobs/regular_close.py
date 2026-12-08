@@ -12,7 +12,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from goldkey.clock import now_kst
@@ -112,10 +112,11 @@ async def run_regular_close(client: KiwoomClient, store: Store, cfg: Config, *, 
             continue
         try:
             rows = await daily_bars(client, code, base_dt=today, max_pages=1)
+            raw = await daily_bars(client, code, base_dt=today, adjusted=False, max_pages=1)
         except KiwoomError as exc:
             res.failed.append((code, str(exc)))
             continue
-        fixed, issues = fix_series(to_raw(rows), start, code)
+        fixed, issues = fix_series(to_raw(rows), start, code, unadj=unadj_map(raw))   # pred_pre는 수정 전 값
         if adj_mismatch([fb for fb in fixed if fb.bar.date in meta], meta):
             res.adj_changed.append(code)
             continue
@@ -219,3 +220,118 @@ async def run_base_close(client: KiwoomClient, store: Store, cfg: Config, *,
             res.changed.append(code)
     res.calls, res.seconds = client.request_count - calls0, time.monotonic() - t0
     return res
+
+
+# ---------------------------------------------------------------- job adj-close
+ADJ_REPORT_PATH = ROOT / "data" / "adj_close_report.csv"
+
+
+@dataclass
+class AdjChange:
+    code: str
+    date: date
+    old_close: int | None
+    old_src: str | None
+    new_close: int | None
+    new_src: str
+    close_ext: int | None
+    low: int | None
+    high: int | None
+
+
+@dataclass
+class AdjCloseResult:
+    targets: int = 0
+    scanned: int = 0
+    events: list[str] = field(default_factory=list)          # 9/14 무렵 이후 수정 이벤트가 있는 종목
+    changes: list[AdjChange] = field(default_factory=list)
+    still_out: list[Issue] = field(default_factory=list)       # 새 식으로도 저가~고가 밖
+    adj_changed: list[str] = field(default_factory=list)      # 받은 수정 종가가 DB close_ext와 다름(다시 백필 필요)
+    failed: list[tuple[str, str]] = field(default_factory=list)
+    applied: int = 0
+    calls: int = 0
+    seconds: float = 0.0
+
+
+def unadj_map(rows: list[DailyBar]) -> dict[date, int | None]:
+    return {b.date: b.close for b in rows}
+
+
+async def run_adj_close(client: KiwoomClient, store: Store, cfg: Config, *, codes: list[str] | None = None,
+                        apply: bool = False, now: Callable[[], datetime] = now_kst,
+                        progress_every: int = 250) -> AdjCloseResult:
+    """수정 이벤트(증자·분할·병합)가 있던 종목의 정규장 종가를 수정 전 종가로 다시 계산한다.
+
+    1) 종목마다 ka10081 upd_stkpc_tp=0 1쪽. aftermarket_start 이틀 전부터 DB close_ext(수정 종가)와 다른 날이
+       있으면 수정 이벤트 종목.
+    2) 그 종목은 수정주가 1쪽을 다시 받아 fix_series(unadj=…)로 계산하고 DB next_day·ext 봉과 비교한다.
+       base·regular 봉은 건드리지 않는다. apply=False(기본)면 DB를 바꾸지 않는다.
+    """
+    res = AdjCloseResult()
+    start = cfg.backfill.aftermarket_start
+    since = start - timedelta(days=3)
+    today = now().date()
+    targets = codes or [s.code for s in store.universe() if s.kind == "common"]
+    res.targets = len(targets)
+    calls0, t0 = client.request_count, time.monotonic()
+    for i, code in enumerate(targets, 1):
+        if progress_every and i % progress_every == 0:
+            print(f"[{i}/{len(targets)}] {time.monotonic() - t0:.0f}초 · 수정 이벤트 {len(res.events)}종목", flush=True)
+        meta = store.daily_close_meta(code)
+        if not meta:
+            continue
+        try:
+            raw = await daily_bars(client, code, base_dt=today, adjusted=False, max_pages=1)
+        except KiwoomError as exc:
+            res.failed.append((code, str(exc)))
+            continue
+        res.scanned += 1
+        unadj = unadj_map(raw)
+        if not any(d >= since and d in meta and meta[d][1] is not None and c is not None and c != meta[d][1]
+                   for d, c in unadj.items()):
+            continue
+        res.events.append(code)
+        try:
+            adj = await daily_bars(client, code, base_dt=today, max_pages=1)
+        except KiwoomError as exc:
+            res.failed.append((code, str(exc)))
+            continue
+        fixed, issues = fix_series(to_raw(adj), start, code, unadj=unadj)
+        if adj_mismatch([fb for fb in fixed if fb.bar.date in meta], meta):
+            res.adj_changed.append(code)
+            continue
+        out_dates = {x.date for x in issues}
+        res.still_out += [x for x in issues if x.date in meta and meta[x.date][2] in ("next_day", "ext")]
+        mine: list[AdjChange] = []
+        for fb in fixed:
+            m = meta.get(fb.bar.date)
+            if m is None or fb.bar.date < start or m[2] not in ("next_day", "ext"):
+                continue
+            if fb.close_src == "next_day":
+                new = (fb.bar.close, "next_day")
+            elif fb.bar.date in out_dates:
+                new = (m[1], "ext")                  # 새 식으로도 범위 밖: 원래 종가(ext)로 돌림
+            else:
+                continue                             # 마지막 봉 등: 그대로
+            if (m[0], m[2]) != new:
+                mine.append(AdjChange(code, fb.bar.date, m[0], m[2], new[0], new[1], m[1], m[3], m[4]))
+        res.changes += mine
+        if apply and mine:
+            with store.transaction() as conn:
+                for c in mine:
+                    store.set_daily_close(code, c.date, c.new_close, c.new_src, conn)
+            res.applied += len(mine)
+    res.calls = client.request_count - calls0
+    res.seconds = time.monotonic() - t0
+    return res
+
+
+def write_adj_report(res: AdjCloseResult, names: dict[str, str], path: Path = ADJ_REPORT_PATH) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["종목코드", "종목명", "날짜", "지금 종가", "지금 출처", "새 종가", "새 출처", "원래종가(close_ext)",
+                    "저가", "고가"])
+        for c in res.changes:
+            w.writerow([c.code, names.get(c.code, ""), c.date.isoformat(), c.old_close, c.old_src, c.new_close,
+                        c.new_src, c.close_ext, c.low, c.high])

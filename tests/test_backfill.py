@@ -60,6 +60,7 @@ async def test_backfill_filters_universe_saves_and_resumes(server, fake_time, st
     server.add("ka10099", KOSDAQ)
     for _ in range(3):  # 대상: 000660, 005930, 247540 (코드 순)
         server.add("ka10081", daily_page())
+        server.add("ka10081", daily_page())        # 수정 전 종가 1쪽
         server.add("ka10083", monthly_page())
 
     res = await run_backfill(client, store, cfg(), now=lambda: SAT, progress=lambda *a: None)
@@ -70,9 +71,9 @@ async def test_backfill_filters_universe_saves_and_resumes(server, fake_time, st
                      "247540": "common", "468760": "spac"}
     assert store.stock("247540").is_managed
     req_codes = [r["body"]["stk_cd"] for r in server.calls("ka10081")]
-    assert req_codes == ["000660", "005930", "247540"]
+    assert req_codes == ["000660", "000660", "005930", "005930", "247540", "247540"]
     assert server.calls("ka10081")[0]["body"]["base_dt"] == "20261205"
-    assert server.calls("ka10081")[0]["body"]["upd_stkpc_tp"] == "1"
+    assert [r["body"]["upd_stkpc_tp"] for r in server.calls("ka10081")[:2]] == ["1", "0"]   # 수정주가 + 수정 전
 
     daily = store.daily("005930")
     assert len(daily) == 30 and daily[-1].value_krw == 5_000_000       # 백만원 → 원
@@ -88,7 +89,7 @@ async def test_backfill_filters_universe_saves_and_resumes(server, fake_time, st
     server.add("ka10099", KOSPI)
     server.add("ka10099", KOSDAQ)
     res2 = await run_backfill(client, store, cfg(), now=lambda: SAT, progress=lambda *a: None)
-    assert res2.done == 0 and res2.skipped_done == 3 and len(server.calls("ka10081")) == 3
+    assert res2.done == 0 and res2.skipped_done == 3 and len(server.calls("ka10081")) == 6
     await client.aclose()
 
 
@@ -99,12 +100,14 @@ async def test_failed_stock_is_retried_next_run(server, fake_time, store):
     server.add("ka10081", {"return_code": 2, "return_msg": "입력값 오류"})   # 000660 실패
     for _ in range(2):
         server.add("ka10081", daily_page())
+        server.add("ka10081", daily_page())        # 수정 전 종가 1쪽
         server.add("ka10083", monthly_page())
     res = await run_backfill(client, store, cfg(), now=lambda: SAT, progress=lambda *a: None)
     assert res.done == 2 and [c for c, _ in res.failed] == ["000660"]
     assert store.daily("000660") == []
 
     server.add("ka10081", daily_page())
+    server.add("ka10081", daily_page())            # 수정 전 종가 1쪽
     server.add("ka10083", monthly_page())
     res2 = await run_backfill(client, store, cfg(), refresh_list=False, now=lambda: SAT,
                               progress=lambda *a: None)
@@ -129,6 +132,7 @@ async def test_codes_and_limit(server, fake_time, store, capsys):
     server.add("ka10099", KOSPI)
     server.add("ka10099", KOSDAQ)
     server.add("ka10081", daily_page())
+    server.add("ka10081", daily_page())            # 수정 전 종가 1쪽
     server.add("ka10083", monthly_page())
     res = await run_backfill(client, store, cfg(), codes=["005935", "005930", "247540"], limit=1,
                              now=lambda: SAT, progress=lambda *a: None)
