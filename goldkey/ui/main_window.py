@@ -363,8 +363,8 @@ class MainWindow(QMainWindow):
 def run_app(auto: bool = False) -> int:
     from goldkey.app.applock import AppAlreadyRunning, AppLock
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    from goldkey.logging_setup import setup_logging
+    setup_logging()     # 키·토큰 가림 포매터 포함
     app = QApplication.instance() or QApplication(sys.argv)
     lock = AppLock()
     try:

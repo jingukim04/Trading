@@ -11,8 +11,8 @@ from goldkey.kiwoom.rest import trade_value_top
 
 
 def setup_logging() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    from goldkey.logging_setup import setup_logging as _setup
+    _setup("%(asctime)s %(levelname)s %(message)s")      # 키·토큰 가림 포매터 포함
 
 
 def require_no_app() -> None:

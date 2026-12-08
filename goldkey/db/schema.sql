@@ -173,3 +173,63 @@ CREATE TABLE IF NOT EXISTS close_snapshots (
     indices_json TEXT NOT NULL,             -- [{code, name, value, change_rate}]
     flows_json   TEXT NOT NULL              -- [{market, foreign_krw, inst_krw, indiv_krw}]
 );
+
+-- ===== 4단계: DART 재무 필터 (docs/design.md 2.3) =====
+-- 종목코드 ↔ DART 고유번호. corpCode.xml(data/dart/, 주 1회)에서 stock_code 있는 것만
+CREATE TABLE IF NOT EXISTS corp_map (
+    code        TEXT PRIMARY KEY,
+    corp_code   TEXT NOT NULL,
+    corp_name   TEXT,
+    modify_date TEXT,
+    updated_at  TEXT NOT NULL
+);
+
+-- 다중회사 주요계정(fnlttMultiAcnt) 보고서 1건 = 1줄. 금액 원. 계정마다 연결(CFS) 우선, 없으면 별도(OFS)
+CREATE TABLE IF NOT EXISTS financials (
+    code           TEXT NOT NULL,
+    bsns_year      TEXT NOT NULL,
+    reprt_code     TEXT NOT NULL,              -- 11011 사업 / 11014 3분기 / 11012 반기 / 11013 1분기
+    period_end     TEXT,                        -- 당기 기말일(thstrm_dt에서) YYYY-MM-DD
+    rcept_no       TEXT,
+    fs_div_op      TEXT,                        -- 영업이익을 가져온 재무제표 CFS/OFS
+    fs_div_bs      TEXT,                        -- 자본총계·자본금을 가져온 재무제표 CFS/OFS
+    revenue        INTEGER,
+    op_income      INTEGER,
+    op_income_prev INTEGER,                     -- 전기(frmtrm) 영업이익(사업보고서만 판정에 씀)
+    net_income     INTEGER,
+    total_equity   INTEGER,
+    capital_stock  INTEGER,
+    fetched_at     TEXT NOT NULL,
+    PRIMARY KEY (code, bsns_year, reprt_code)
+);
+
+-- 감사의견: 사업보고서의 당기 행(여러 줄이면 하나라도 비적정이면 비적정)
+CREATE TABLE IF NOT EXISTS audit_opinions (
+    code           TEXT NOT NULL,
+    bsns_year      TEXT NOT NULL,
+    rcept_no       TEXT,
+    opinion_raw    TEXT,                        -- 당기 행 원문(여러 줄이면 ' / '로)
+    opinion        TEXT,                        -- 적정 / 한정 / 부적정 / 의견거절 / NULL(확인 불가)
+    going_concern  INTEGER NOT NULL DEFAULT 0,  -- 강조사항에 '계속기업'(경고만)
+    auditor        TEXT,
+    fetched_at     TEXT NOT NULL,
+    PRIMARY KEY (code, bsns_year)
+);
+
+-- 재무 판정 결과. trade_dt = 적용 거래일. reasons = JSON(근거 숫자 포함)
+CREATE TABLE IF NOT EXISTS finance_screen (
+    trade_dt TEXT NOT NULL,
+    code     TEXT NOT NULL,
+    passed   INTEGER NOT NULL,
+    status   TEXT NOT NULL,                     -- pass / fail / unknown(재무 확인 불가, 통과)
+    reasons  TEXT NOT NULL,
+    PRIMARY KEY (trade_dt, code)
+);
+
+-- 외부 API 하루 호출 수(KST 날짜)
+CREATE TABLE IF NOT EXISTS api_usage (
+    day    TEXT NOT NULL,
+    source TEXT NOT NULL,                       -- kiwoom / dart / naver
+    count  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, source)
+);

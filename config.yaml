@@ -91,5 +91,20 @@ backfill:
   bar_complete_after: "20:10"     # 평일 이 시각 전이면 오늘 일봉은 덜 끝난 값이라 저장하지 않음
                                   # (애프터마켓이 20:00까지. ka10095 체결시간이 19:59:59로 나옴, 2026-12-06 확인)
   max_consecutive_errors: 5       # 연속으로 이만큼 실패하면 멈춤(키·네트워크 문제로 보고)
+  new_listing_max: 50             # job daily가 일봉 없는 새 상장 종목을 한 번에 백필하는 최대 수(종목당 키움 약 4회)
   aftermarket_start: "2026-09-14" # KRX 애프터마켓 시작일. 이날부터 ka10081 종가는 20시 체결가라
                                   # 판정용 종가(close)는 정규장 종가로 고친다(원래 값은 close_ext)
+
+dart:                             # DART OpenAPI(opendart.fss.or.kr). 인증키는 .env의 DART_API_KEY
+  base_url: "https://opendart.fss.or.kr/api"
+  min_interval_sec: 0.2           # 호출 사이 최소 간격
+  retry_sleep_sec: 2              # 연결 오류·HTTP 5xx·status 800(점검)/900이면 쉬는 시간
+  retry_max: 3                    # 다시 시도하는 최대 횟수
+  timeout_sec: 20
+  daily_limit: 20000              # 키당 하루 한도(가이드 status 020 설명 "일반적으로 20,000건")
+  stop_ratio: 0.5                 # 그날 호출 수가 한도의 이 비율(10,000)에 닿으면 멈춤(장중 공시 조회 몫을 남김)
+  corp_code_refresh_days: 7       # 고유번호(corpCode.xml, data/dart/)를 다시 받는 간격
+  multi_batch: 100                # 다중회사 주요계정 한 번에 넣는 회사 수(최대 100, status 021)
+
+finance:                          # 재무 탈락(CLAUDE.md). 판정은 logic/finance.py
+  capital_impair_min_ratio: 0.0   # 자본잠식률(1 − 자본총계/자본금)이 이 값보다 크면 탈락. 0.0 = 조금이라도 잠식이면 탈락, 0.5 = 50% 넘게 잠식

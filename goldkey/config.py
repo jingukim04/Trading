@@ -13,6 +13,8 @@ from pathlib import Path
 import yaml
 from dotenv import load_dotenv
 
+from goldkey.logging_setup import register_secret
+
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.yaml"
 ENV_PATH = ROOT / ".env"
@@ -110,6 +112,7 @@ class BackfillConfig:
     bar_complete_after: time = time(20, 10)
     max_consecutive_errors: int = 5
     aftermarket_start: date = date(2026, 9, 14)   # 이날부터 ka10081 종가에 애프터마켓이 섞임 → 정규장 종가로 고침
+    new_listing_max: int = 50                     # job daily가 일봉 없는 새 종목을 한 번에 백필하는 최대 수
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,30 @@ class AutoConfig:
     base_close_until: time = time(8, 55)    #   이 시각까지
     quit_at: time | None = time(16, 0)      # 자동으로 띄운 앱을 장 마감 스냅샷 뒤 이 시각에 닫음(None이면 안 닫음)
     lock_wait_min: int = 30                 # 아침·밤 작업이 겹치면 뒤에 온 쪽이 기다리는 최대 시간
+
+
+@dataclass(frozen=True)
+class DartConfig:
+    """DART OpenAPI(opendart.fss.or.kr). 호출 간격·재시도·하루 한도."""
+    base_url: str = "https://opendart.fss.or.kr/api"
+    min_interval_sec: float = 0.2
+    retry_sleep_sec: float = 2.0
+    retry_max: int = 3
+    timeout_sec: float = 20.0
+    daily_limit: int = 20000
+    stop_ratio: float = 0.5           # 그날 호출 수가 daily_limit × stop_ratio에 닿으면 멈춤
+    corp_code_refresh_days: int = 7   # corpCode.xml을 다시 받는 간격
+    multi_batch: int = 100            # fnlttMultiAcnt 한 번에 넣는 회사 수(최대 100, status 021)
+
+    @property
+    def stop_at(self) -> int:
+        return int(self.daily_limit * self.stop_ratio)
+
+
+@dataclass(frozen=True)
+class FinanceConfig:
+    """재무 탈락 기준(CLAUDE.md '재무 탈락')."""
+    capital_impair_min_ratio: float = 0.0   # 잠식률(1 − 자본총계/자본금)이 이 값보다 크면 탈락. 0.0 = 조금이라도 잠식이면
 
 
 @dataclass(frozen=True)
@@ -133,6 +160,8 @@ class Config:
     market: MarketConfig = field(default_factory=MarketConfig)
     ui: UiConfig = field(default_factory=UiConfig)
     auto: AutoConfig = field(default_factory=AutoConfig)
+    dart: DartConfig = field(default_factory=DartConfig)
+    finance: FinanceConfig = field(default_factory=FinanceConfig)
 
 
 @dataclass(frozen=True)
@@ -201,6 +230,7 @@ def load_config(path: Path | None = None) -> Config:
         bar_complete_after=time(int(hh), int(mm)),
         max_consecutive_errors=int(b.get("max_consecutive_errors", 5)),
         aftermarket_start=date.fromisoformat(str(b.get("aftermarket_start", "2026-09-14"))),
+        new_listing_max=int(b.get("new_listing_max", 50)),
     )
     ld = raw.get("leader") or {}
     leader = LeaderConfig(**{f: type(getattr(LeaderConfig(), f))(ld[f]) for f in LeaderConfig.__dataclass_fields__
@@ -228,8 +258,20 @@ def load_config(path: Path | None = None) -> Config:
     )
     if auto.base_close_retry_min < 1:
         raise ConfigError("auto.base_close_retry_min는 1 이상.")
+    dr = raw.get("dart") or {}
+    dart = DartConfig(**{f: type(getattr(DartConfig(), f))(dr[f]) for f in DartConfig.__dataclass_fields__ if f in dr})
+    if dart.min_interval_sec < 0.1:
+        raise ConfigError("dart.min_interval_sec는 0.1초 이상.")
+    if not 1 <= dart.multi_batch <= 100:
+        raise ConfigError("dart.multi_batch는 1~100(fnlttMultiAcnt 최대 100개, status 021).")
+    if not 0 < dart.stop_ratio <= 1:
+        raise ConfigError("dart.stop_ratio는 0보다 크고 1 이하.")
+    fn = raw.get("finance") or {}
+    finance = FinanceConfig(capital_impair_min_ratio=float(fn.get("capital_impair_min_ratio", 0.0)))
+    if not 0 <= finance.capital_impair_min_ratio < 1:
+        raise ConfigError("finance.capital_impair_min_ratio는 0 이상 1 미만.")
     return Config(exchange=exchange, kiwoom=kiwoom, db_path=db_path, three_beat=three_beat, backfill=backfill,
-                  leader=leader, schedule=schedule, market=market, ui=ui, auto=auto)
+                  leader=leader, schedule=schedule, market=market, ui=ui, auto=auto, dart=dart, finance=finance)
 
 
 def _hhmm(value: object) -> time:
@@ -248,4 +290,34 @@ def load_kiwoom_credentials(env_path: Path | None = None) -> KiwoomCredentials:
     missing = [name for name, v in (("KIWOOM_APPKEY", appkey), ("KIWOOM_SECRETKEY", secretkey)) if not v]
     if missing:
         raise ConfigError(f".env에 값이 없습니다: {', '.join(missing)}")
+    register_secret(appkey)
+    register_secret(secretkey)
     return KiwoomCredentials(appkey=appkey, secretkey=secretkey)
+
+
+class DartKey:
+    """DART 인증키. 값은 repr·str에 나오지 않는다."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: str) -> None:
+        self._value = value
+
+    @property
+    def value(self) -> str:
+        return self._value
+
+    def __repr__(self) -> str:
+        return "DartKey(***)"
+
+    __str__ = __repr__
+
+
+def load_dart_key(env_path: Path | None = None) -> DartKey:
+    """.env의 DART_API_KEY(40자)를 읽는다. 값은 가림 목록에 등록한다."""
+    load_dotenv(env_path or ENV_PATH, override=False)
+    key = os.getenv("DART_API_KEY", "").strip()
+    if not key:
+        raise ConfigError(".env에 값이 없습니다: DART_API_KEY")
+    register_secret(key)
+    return DartKey(key)

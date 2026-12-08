@@ -1,0 +1,45 @@
+{
+ "status": "000",
+ "message": "정상",
+ "list": [
+  {
+   "rcept_no": "20260310002820",
+   "corp_cls": "Y",
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "bsns_year": "제57기 \n(당기)",
+   "adtor": "삼정회계법인",
+   "adt_opinion": "적정의견",
+   "adt_reprt_spcmnt_matter": "-",
+   "emphs_matter": "해당사항 없음",
+   "core_adt_matter": "-",
+   "stlm_dt": "2025-12-31"
+  },
+  {
+   "rcept_no": "20260310002820",
+   "corp_cls": "Y",
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "bsns_year": "제57기 \n(당기)",
+   "adtor": "삼정회계법인",
+   "adt_opinion": "적정의견",
+   "adt_reprt_spcmnt_matter": "-",
+   "emphs_matter": "해당사항 없음",
+   "core_adt_matter": "-",
+   "stlm_dt": "2025-12-31"
+  },
+  {
+   "rcept_no": "20260310002820",
+   "corp_cls": "Y",
+   "corp_code": "00126380",
+   "corp_name": "삼성전자",
+   "bsns_year": "제56기\n(전기)",
+   "adtor": "삼정회계법인",
+   "adt_opinion": "적정의견",
+   "adt_reprt_spcmnt_matter": "-",
+   "emphs_matter": "해당사항 없음",
+   "core_adt_matter": "-",
+   "stlm_dt": "2025-12-31"
+  }
+ ]
+}

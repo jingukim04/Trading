@@ -14,11 +14,13 @@ from goldkey.clock import KST
 from goldkey.logic.bars import Bar
 from goldkey.logic.regular_close import AFTERMARKET_START, FixedBar, initial_src
 from goldkey.logic.highs import BreakEvent, LadderStep, RecentBreak
+from goldkey.logic.finance import AuditOpinion, FinReport
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 # 이미 만들어진 DB에 나중에 추가된 컬럼(CREATE TABLE IF NOT EXISTS는 컬럼을 더하지 않음)
 ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
+    "stocks": [("active", "INTEGER NOT NULL DEFAULT 1")],   # 마지막 ka10099 목록에 있으면 1(없어지면 0, 상장폐지 등)
     "daily_bars": [("close_ext", "INTEGER"), ("close_src", "TEXT")],
     "chart_stats": [
         ("hist_days", "INTEGER"), ("brk_dt", "TEXT"), ("brk_close", "INTEGER"), ("brk_peak", "INTEGER"),
@@ -163,10 +165,22 @@ class Store:
                        kind=excluded.kind, listed_dt=excluded.listed_dt, list_count=excluded.list_count,
                        state=excluded.state, audit_info=excluded.audit_info, order_warning=excluded.order_warning,
                        up_name=excluded.up_name, company_class=excluded.company_class,
-                       is_managed=excluded.is_managed, updated_at=excluded.updated_at""",
+                       is_managed=excluded.is_managed, updated_at=excluded.updated_at, active=1""",
                 data,
             )
         return len(data)
+
+    def deactivate_missing(self, present: Iterable[str]) -> list[str]:
+        """마지막 목록(present)에 없는 활성 종목을 active=0으로. 바뀐 종목코드를 돌려준다."""
+        keep = set(present)
+        gone = [r["code"] for r in self.conn.execute("SELECT code FROM stocks WHERE active = 1")
+                if r["code"] not in keep]
+        with self.conn:
+            self.conn.executemany("UPDATE stocks SET active = 0 WHERE code = ?", [(c,) for c in gone])
+        return gone
+
+    def stock_codes(self) -> set[str]:
+        return {r["code"] for r in self.conn.execute("SELECT code FROM stocks")}
 
     def stock(self, code: str) -> StockRow | None:
         r = self.conn.execute("SELECT * FROM stocks WHERE code = ?", (code,)).fetchone()
@@ -175,7 +189,7 @@ class Store:
     def universe(self) -> list[StockRow]:
         """3박자·주도센터 대상: 코스피·코스닥 보통주(ETF·ETN·스팩·우선주·리츠 등 제외)."""
         rows = self.conn.execute(
-            "SELECT * FROM stocks WHERE kind = 'common' AND market IN ('KOSPI', 'KOSDAQ') ORDER BY code"
+            "SELECT * FROM stocks WHERE kind = 'common' AND market IN ('KOSPI', 'KOSDAQ') AND active = 1 ORDER BY code"
         ).fetchall()
         return [self._stock_row(r) for r in rows]
 
@@ -538,3 +552,108 @@ class Store:
         with self.conn:
             self.conn.execute("UPDATE job_runs SET finished_at = ?, status = ?, message = ? WHERE id = ?",
                               (now_iso(), status, message[:1000], run_id))
+
+    # ------------------------------------------------------------ DART 재무
+    def api_usage_add(self, day: date, source: str, n: int = 1) -> int:
+        """그날 호출 수를 n 올리고 새 값을 돌려준다."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO api_usage (day, source, count) VALUES (?, ?, ?) "
+                "ON CONFLICT(day, source) DO UPDATE SET count = count + excluded.count",
+                (day.isoformat(), source, n))
+        return self.api_usage(day, source)
+
+    def api_usage(self, day: date, source: str) -> int:
+        r = self.conn.execute("SELECT count FROM api_usage WHERE day = ? AND source = ?",
+                              (day.isoformat(), source)).fetchone()
+        return int(r["count"]) if r else 0
+
+    def replace_corp_map(self, rows: Iterable[tuple[str, str, str, str]]) -> int:
+        """(code, corp_code, corp_name, modify_date) 목록으로 통째로 바꾼다."""
+        ts = now_iso()
+        data = [(c, cc, nm, md, ts) for c, cc, nm, md in rows]
+        with self.conn:
+            self.conn.execute("DELETE FROM corp_map")
+            self.conn.executemany("INSERT OR REPLACE INTO corp_map (code, corp_code, corp_name, modify_date, "
+                                  "updated_at) VALUES (?, ?, ?, ?, ?)", data)
+        return len(data)
+
+    def corp_map(self) -> dict[str, str]:
+        return {r["code"]: r["corp_code"] for r in self.conn.execute("SELECT code, corp_code FROM corp_map")}
+
+    def upsert_financials(self, reports: Iterable[FinReport]) -> int:
+        ts = now_iso()
+        data = [(r.code, r.bsns_year, r.reprt_code, r.period_end.isoformat() if r.period_end else None, r.rcept_no,
+                 r.fs_div_op, r.fs_div_bs, r.revenue, r.op_income, r.op_income_prev, r.net_income, r.total_equity,
+                 r.capital_stock, ts) for r in reports]
+        with self.conn:
+            self.conn.executemany(
+                """INSERT OR REPLACE INTO financials (code, bsns_year, reprt_code, period_end, rcept_no, fs_div_op,
+                       fs_div_bs, revenue, op_income, op_income_prev, net_income, total_equity, capital_stock,
+                       fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", data)
+        return len(data)
+
+    def financials(self, codes: Iterable[str] | None = None) -> dict[str, list[FinReport]]:
+        sql, args = "SELECT * FROM financials", ()
+        if codes is not None:
+            cs = list(codes)
+            sql += f" WHERE code IN ({','.join('?' * len(cs))})"
+            args = tuple(cs)
+        out: dict[str, list[FinReport]] = {}
+        for r in self.conn.execute(sql, args):
+            out.setdefault(r["code"], []).append(FinReport(
+                code=r["code"], bsns_year=r["bsns_year"], reprt_code=r["reprt_code"], period_end=_d(r["period_end"]),
+                rcept_no=r["rcept_no"], fs_div_op=r["fs_div_op"], fs_div_bs=r["fs_div_bs"], revenue=r["revenue"],
+                op_income=r["op_income"], op_income_prev=r["op_income_prev"], net_income=r["net_income"],
+                total_equity=r["total_equity"], capital_stock=r["capital_stock"]))
+        return out
+
+    def upsert_audits(self, rows: Iterable[AuditOpinion]) -> int:
+        ts = now_iso()
+        data = [(a.code, a.bsns_year, a.rcept_no, a.opinion_raw, a.opinion, int(a.going_concern), a.auditor, ts)
+                for a in rows]
+        with self.conn:
+            self.conn.executemany(
+                """INSERT OR REPLACE INTO audit_opinions (code, bsns_year, rcept_no, opinion_raw, opinion,
+                       going_concern, auditor, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""", data)
+        return len(data)
+
+    def audits(self, codes: Iterable[str] | None = None) -> dict[str, list[AuditOpinion]]:
+        sql, args = "SELECT * FROM audit_opinions", ()
+        if codes is not None:
+            cs = list(codes)
+            sql += f" WHERE code IN ({','.join('?' * len(cs))})"
+            args = tuple(cs)
+        out: dict[str, list[AuditOpinion]] = {}
+        for r in self.conn.execute(sql, args):
+            out.setdefault(r["code"], []).append(AuditOpinion(
+                code=r["code"], bsns_year=r["bsns_year"], rcept_no=r["rcept_no"], opinion_raw=r["opinion_raw"] or "",
+                opinion=r["opinion"], going_concern=bool(r["going_concern"]), auditor=r["auditor"] or ""))
+        return out
+
+    def replace_finance_screen(self, trade_dt: date, rows: Iterable[tuple[str, bool, str, dict]]) -> int:
+        """(code, passed, status, reasons) 목록. 그 trade_dt의 기존 줄은 지우고 넣는다."""
+        data = [(trade_dt.isoformat(), c, int(p), st, json.dumps(rs, ensure_ascii=False)) for c, p, st, rs in rows]
+        with self.conn:
+            self.conn.execute("DELETE FROM finance_screen WHERE trade_dt = ?", (trade_dt.isoformat(),))
+            self.conn.executemany("INSERT INTO finance_screen (trade_dt, code, passed, status, reasons) "
+                                  "VALUES (?, ?, ?, ?, ?)", data)
+        return len(data)
+
+    def finance_screen(self, trade_dt: date | None = None) -> tuple[date | None, dict[str, dict]]:
+        """(trade_dt, 코드 → {passed, status, reasons}). trade_dt가 없으면 가장 최근 것."""
+        if trade_dt is None:
+            r = self.conn.execute("SELECT MAX(trade_dt) d FROM finance_screen").fetchone()
+            if not r or not r["d"]:
+                return None, {}
+            trade_dt = date.fromisoformat(r["d"])
+        rows = self.conn.execute("SELECT code, passed, status, reasons FROM finance_screen WHERE trade_dt = ?",
+                                 (trade_dt.isoformat(),))
+        return trade_dt, {r["code"]: {"passed": bool(r["passed"]), "status": r["status"],
+                                      "reasons": json.loads(r["reasons"])} for r in rows}
+
+    def finance_fail_texts(self) -> dict[str, str]:
+        """가장 최근 판정에서 탈락한 종목 → 사유 한 줄(주도센터 '재무✕' 툴팁)."""
+        from goldkey.logic.finance import reason_text
+        _, rows = self.finance_screen()
+        return {c: reason_text(v["reasons"]) for c, v in rows.items() if not v["passed"]}

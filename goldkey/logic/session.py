@@ -32,6 +32,30 @@ def previous_trading_day(d: date, holidays: Iterable[date] = ()) -> date:
     return x
 
 
+def next_trading_day(d: date, holidays: Iterable[date] = ()) -> date:
+    """d 다음(d 제외) 가장 가까운 장 운영일."""
+    hs = set(holidays)
+    x = d + timedelta(days=1)
+    while not is_trading_day(x, hs):
+        x += timedelta(days=1)
+    return x
+
+
+def applies_to_day(now: datetime, close, holidays: Iterable[date] = ()) -> date:
+    """밤·주말에 만든 판정이 적용될 거래일: 장 운영일이고 장 마감(close) 전이면 오늘, 아니면 다음 거래일."""
+    hs = set(holidays)
+    today = now.date()
+    if is_trading_day(today, hs) and now.time() < close:
+        return today
+    return next_trading_day(today, hs)
+
+
+def is_last_trading_day_of_week(d: date, holidays: Iterable[date] = ()) -> bool:
+    """d가 장 운영일이고 다음 거래일이 다음 주(ISO 주)면 True. 보통 금요일, 금요일이 휴장이면 목요일."""
+    hs = set(holidays)
+    return is_trading_day(d, hs) and next_trading_day(d, hs).isocalendar()[:2] != d.isocalendar()[:2]
+
+
 @dataclass(frozen=True)
 class Session:
     phase: Phase

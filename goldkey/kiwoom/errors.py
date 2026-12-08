@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from goldkey.logging_setup import redact
+
 
 class KiwoomError(Exception):
     def __init__(self, message: str, *, api_id: str = "", return_code: int | None = None,
@@ -16,7 +18,7 @@ class KiwoomError(Exception):
             parts.append(f"(return_code={return_code})")
         if status is not None:
             parts.append(f"(HTTP {status})")
-        super().__init__(" ".join(p for p in parts if p))
+        super().__init__(redact(" ".join(p for p in parts if p)))   # 서버 return_msg에 키가 섞여도 가림
 
 
 class KiwoomAuthError(KiwoomError):

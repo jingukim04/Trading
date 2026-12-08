@@ -23,6 +23,7 @@ import httpx
 
 from goldkey.config import KiwoomConfig, KiwoomCredentials
 from goldkey.kiwoom.auth import KST, TOKEN_API_ID, TOKEN_PATH, Token, parse_expires_dt, token_request_body
+from goldkey.logging_setup import register_secret
 from goldkey.kiwoom.errors import KiwoomAuthError, KiwoomError, OrderApiBlocked, is_auth_error
 
 log = logging.getLogger("goldkey.kiwoom")
@@ -184,6 +185,7 @@ class KiwoomClient:
         expires = str(resp.body.get("expires_dt") or "")
         if not value or not expires:
             raise KiwoomError("토큰 응답에 token 또는 expires_dt가 없습니다.", api_id=TOKEN_API_ID)
+        register_secret(value)
         token = Token(value=value, expires_at=parse_expires_dt(expires), issued_at=self._now())
         log.info("접근토큰 발급, 만료 %s", token.expires_at.strftime("%Y-%m-%d %H:%M"))
         return token

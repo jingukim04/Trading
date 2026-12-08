@@ -27,6 +27,8 @@ from goldkey.clock import now_kst
 from goldkey.config import ROOT, Config
 from goldkey.logic.session import is_trading_day
 
+from goldkey.logging_setup import RedactingFormatter  # noqa: E402
+
 log = logging.getLogger("goldkey.auto")
 
 TITLE = "황금키 자동 실행"
@@ -183,7 +185,7 @@ def main(kind: str, cfg: Config) -> int:
     path = LOG_DIR / f"auto-{now_kst():%Y%m%d}.log"
     with open(path, "a", encoding="utf-8") as f:
         handler = logging.StreamHandler(f)          # 화면(stderr)은 __main__의 basicConfig가 맡음
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+        handler.setFormatter(RedactingFormatter("%(asctime)s %(levelname)s %(name)s %(message)s"))  # 키 가림
         root = logging.getLogger()
         root.addHandler(handler)
         root.setLevel(logging.INFO)

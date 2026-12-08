@@ -65,8 +65,18 @@ def complete_bars(bars: list[Bar], now: datetime, complete_after) -> list[Bar]:
     return bars
 
 
-async def refresh_stock_list(client: KiwoomClient, store: Store) -> dict[str, int]:
-    """ka10099로 종목 목록을 받아 종류를 판정해 stocks에 저장한다. 종류별 개수를 돌려준다."""
+MIN_LIST_ROWS = 1000   # 목록이 이보다 작으면 비정상 응답으로 보고 '없어진 종목' 처리를 하지 않음
+
+
+async def refresh_stock_list(client: KiwoomClient, store: Store, *, deactivate: bool = False,
+                             new_codes: list[str] | None = None, gone_codes: list[str] | None = None,
+                             ) -> dict[str, int]:
+    """ka10099로 종목 목록을 받아 종류를 판정해 stocks에 저장한다. 종류별 개수를 돌려준다.
+
+    deactivate: 목록에서 없어진 종목을 active=0으로(상장폐지 등, 목록이 MIN_LIST_ROWS 이상일 때만).
+    new_codes·gone_codes: 넘기면 새로 생긴 종목·없어진 종목 코드를 채운다.
+    """
+    before = store.stock_codes()
     rows: list[StockRow] = []
     for mk in LIST_MARKETS:
         for s in await stock_list(client, mk):
@@ -78,6 +88,12 @@ async def refresh_stock_list(client: KiwoomClient, store: Store) -> dict[str, in
                 company_class=s.company_class, is_managed="관리종목" in (s.state + s.audit_info),
             ))
     store.upsert_stocks(rows)
+    if new_codes is not None:
+        new_codes.extend(sorted(r.code for r in rows if r.code not in before))
+    if deactivate and len(rows) >= MIN_LIST_ROWS:
+        gone = store.deactivate_missing(r.code for r in rows)
+        if gone_codes is not None:
+            gone_codes.extend(gone)
     counts: dict[str, int] = {}
     for r in rows:
         counts[r.kind] = counts.get(r.kind, 0) + 1

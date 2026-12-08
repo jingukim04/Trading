@@ -7,6 +7,8 @@
   uv run python -m goldkey job daily       # 밤 일봉 갱신(평일 20:10 뒤, 약 11분)
   uv run python -m goldkey job base-close  # 아침: 마지막 봉 종가를 ka10095 기준가(정규장 종가)로
   uv run python -m goldkey job regular-close  # 한 번: 2026-09-14 이후 일봉 종가를 정규장 종가로
+  uv run python -m goldkey job stocks      # 종목 목록(ka10099)만 갱신, 없어진 종목은 active=0
+  uv run python -m goldkey job finance [--codes …] [--screen-only] [--full-audit]   # DART 재무·감사의견 → 재무 탈락 판정
   uv run python -m goldkey run             # 주도센터 창
 """
 
@@ -18,15 +20,83 @@ import logging
 import sys
 
 from goldkey.config import ROOT, ConfigError, load_config, load_kiwoom_credentials
+from goldkey.dart.client import DartError
 from goldkey.db.store import Store
 from goldkey.kiwoom import KiwoomClient, KiwoomError
+from goldkey.logging_setup import redact, setup_logging
 
 THEMES_DIR = ROOT / "data" / "themes"     # 테마 CSV(개인 용도, git 제외)
 
 
 def _setup_logging() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    setup_logging()     # 비밀값(crtfc_key·appkey·secretkey·토큰) 가림 포매터 포함
+
+
+async def _stocks() -> int:
+    from goldkey.jobs.backfill import refresh_stock_list
+
+    cfg = load_config()
+    with Store.open(cfg) as store:
+        run_id = store.job_start("stocks")
+        status, message = "failed", ""
+        try:
+            new, gone = [], []
+            async with KiwoomClient(load_kiwoom_credentials(), cfg.kiwoom, exchange=cfg.exchange) as client:
+                counts = await refresh_stock_list(client, store, deactivate=True, new_codes=new, gone_codes=gone)
+            names = {s.code: s.name for s in store.universe()}
+            print(f"종목 목록 갱신: {', '.join(f'{k} {v}' for k, v in sorted(counts.items()))}")
+            print(f"  새로 생긴 종목 {len(new)}개" + (": " + ", ".join(f"{c} {names.get(c, '')}".strip()
+                                                         for c in new[:30]) if new else ""))
+            print(f"  목록에서 없어진 종목 {len(gone)}개(active=0)" + (": " + ", ".join(gone[:30]) if gone else ""))
+            status, message = "ok", f"new={len(new)} gone={len(gone)}"
+            return 0
+        finally:
+            store.job_finish(run_id, status, message)
+
+
+async def _finance(args: argparse.Namespace) -> int:
+    from goldkey.clock import now_kst
+    from goldkey.config import load_dart_key
+    from goldkey.dart import DartClient
+    from goldkey.jobs.finance import REPORT_PATH, run_finance, summary_lines
+
+    cfg = load_config()
+    codes = [c.strip() for c in args.codes.split(",") if c.strip()] if args.codes else None
+    with Store.open(cfg) as store:
+        run_id = store.job_start("finance")
+        status, message = "failed", ""
+        try:
+            if args.screen_only:
+                res = await run_finance(None, store, cfg, now=now_kst(), codes=codes, screen_only=True)
+            else:
+                async with DartClient(load_dart_key(), cfg.dart,
+                                      usage=lambda d: store.api_usage_add(d, "dart")) as dart:
+                    res = await run_finance(dart, store, cfg, now=now_kst(), codes=codes,
+                                            full_audit=args.full_audit)
+            print()
+            for line in summary_lines(res):
+                print(line)
+            if not args.screen_only:
+                print(f"DART 호출 {res.calls}회(오늘 누계 {store.api_usage(now_kst().date(), 'dart')}) · "
+                      f"주요계정 {res.report_rows}건 · 감사의견 {res.audit_saved}/{res.audit_targets} · "
+                      f"실패 {len(res.failed)} · {res.seconds / 60:.1f}분")
+                for what, why in res.failed[:20]:
+                    print(f"  실패 {what}: {why}")
+            else:
+                print(f"DB만으로 판정(DART 호출 없음) · {res.seconds:.1f}초")
+            print(f"  → {REPORT_PATH}")
+            c = res.counts
+            message = (f"pass={c.get('pass', 0)} fail={c.get('fail', 0)} unknown={c.get('unknown', 0)} "
+                       f"calls={res.calls} failed={len(res.failed)}" + (" limit" if res.limit_hit else ""))
+            rc = 2 if (res.failed or res.limit_hit) else 0
+            status = "ok" if rc == 0 else "partial"
+            return rc
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            status, message = "stopped", "사용자 중단"
+            print("\n중단: 받은 것은 저장됐습니다. 같은 명령으로 다시 실행하면 감사의견은 남은 종목만 받습니다.")
+            return 130
+        finally:
+            store.job_finish(run_id, status, redact(message))
 
 
 async def _backfill(args: argparse.Namespace) -> int:
@@ -214,7 +284,7 @@ async def _close_job(args: argparse.Namespace) -> int:
             return rc
         except ValueError as exc:
             message = str(exc)
-            print(f"실패: {exc}")
+            print(redact(f"실패: {exc}"))
             return 1
         except (asyncio.CancelledError, KeyboardInterrupt):
             status, message = "stopped", "사용자 중단"
@@ -353,6 +423,11 @@ def main(argv: list[str] | None = None) -> int:
     mt.add_argument("path", nargs="?", help="CSV 파일 경로(기본 data/themes/my_themes.csv)")
     mt.add_argument("--replace", action="store_true", help="가져오기 전에 기존 사전을 모두 지움")
     mt.add_argument("--yes", action="store_true", help="미리보기 뒤 묻지 않고 바로 저장")
+    jobs.add_parser("stocks", help="종목 목록(ka10099)만 갱신, 목록에서 없어진 종목은 active=0")
+    fj = jobs.add_parser("finance", help="DART 재무·감사의견 받기 → 재무 탈락 판정(finance_screen, data/finance_report.csv)")
+    fj.add_argument("--codes", help="쉼표로 구분한 종목코드만")
+    fj.add_argument("--screen-only", action="store_true", help="DART를 부르지 않고 DB만으로 다시 판정")
+    fj.add_argument("--full-audit", action="store_true", help="감사의견을 전체 다시 받기(기본은 새 사업보고서 종목만)")
     ind = jobs.add_parser("indicators", help="저장된 일봉·월봉으로 고가 계단·chart_stats 다시 계산(키움 호출 없음)")
     ind.add_argument("--codes", help="쉼표로 구분한 종목코드만")
     args = parser.parse_args(argv)
@@ -370,6 +445,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "auto":
             from goldkey.jobs import auto
             return auto.main(args.kind, load_config())
+        if args.cmd == "job" and args.job == "stocks":
+            return asyncio.run(_stocks())
+        if args.cmd == "job" and args.job == "finance":
+            return asyncio.run(_finance(args))
         if args.cmd == "job" and args.job == "themes":
             return asyncio.run(_themes())
         if args.cmd == "job" and args.job in ("daily", "regular-close", "base-close", "adj-close"):
@@ -388,8 +467,8 @@ def main(argv: list[str] | None = None) -> int:
             except KeyboardInterrupt:
                 print("\n중단: 같은 명령으로 다시 실행하면 이어서 받습니다.")
                 return 130
-    except (ConfigError, KiwoomError) as exc:
-        print(f"실패: {exc}", file=sys.stderr)
+    except (ConfigError, KiwoomError, DartError) as exc:
+        print(redact(f"실패: {exc}"), file=sys.stderr)
         return 1
     return 0
 
