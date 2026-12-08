@@ -113,6 +113,15 @@ class BackfillConfig:
 
 
 @dataclass(frozen=True)
+class AutoConfig:
+    """매일 자동 실행(`python -m goldkey auto morning|night`, 맥은 launchd, 윈도우는 작업 스케줄러)."""
+    base_close_retry_min: int = 5           # base-close가 아직 오늘 기준가가 없으면(rc 2) 이 간격으로 다시
+    base_close_until: time = time(8, 55)    #   이 시각까지
+    quit_at: time | None = time(16, 0)      # 자동으로 띄운 앱을 장 마감 스냅샷 뒤 이 시각에 닫음(None이면 안 닫음)
+    lock_wait_min: int = 30                 # 아침·밤 작업이 겹치면 뒤에 온 쪽이 기다리는 최대 시간
+
+
+@dataclass(frozen=True)
 class Config:
     exchange: str = "KRX"
     kiwoom: KiwoomConfig = field(default_factory=KiwoomConfig)
@@ -123,6 +132,7 @@ class Config:
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     market: MarketConfig = field(default_factory=MarketConfig)
     ui: UiConfig = field(default_factory=UiConfig)
+    auto: AutoConfig = field(default_factory=AutoConfig)
 
 
 @dataclass(frozen=True)
@@ -208,8 +218,18 @@ def load_config(path: Path | None = None) -> Config:
     market = MarketConfig(holidays=frozenset(date.fromisoformat(str(d)) for d in (mk.get("holidays") or [])))
     u = raw.get("ui") or {}
     ui = UiConfig(**{f: bool(u[f]) for f in UiConfig.__dataclass_fields__ if f in u})
+    a = raw.get("auto") or {}
+    q = a.get("quit_at", "16:00")
+    auto = AutoConfig(
+        base_close_retry_min=int(a.get("base_close_retry_min", 5)),
+        base_close_until=_hhmm(a.get("base_close_until", "08:55")),
+        quit_at=_hhmm(q) if q not in (None, "", False) else None,
+        lock_wait_min=int(a.get("lock_wait_min", 30)),
+    )
+    if auto.base_close_retry_min < 1:
+        raise ConfigError("auto.base_close_retry_min는 1 이상.")
     return Config(exchange=exchange, kiwoom=kiwoom, db_path=db_path, three_beat=three_beat, backfill=backfill,
-                  leader=leader, schedule=schedule, market=market, ui=ui)
+                  leader=leader, schedule=schedule, market=market, ui=ui, auto=auto)
 
 
 def _hhmm(value: object) -> time:

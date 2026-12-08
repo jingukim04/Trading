@@ -72,6 +72,12 @@ market:
     - "2026-12-31"
     - "2027-01-01"
 
+auto:                             # 매일 자동 실행(맥: deploy/macos launchd, 윈도우: 작업 스케줄러로 바꿀 예정)
+  base_close_retry_min: 5         # 아침 job base-close가 아직 오늘 기준가가 없으면 5분마다 다시
+  base_close_until: "08:55"       #   08:55까지. 못 하면 알림을 내고 앱은 그대로 띄움
+  quit_at: "16:00"                # 자동으로 띄운 앱은 장 마감 스냅샷 뒤 16:00에 닫힘(맥이 다시 잠들 수 있게). 비우면 안 닫음
+  lock_wait_min: 30               # 아침·밤 작업이 겹치면 뒤에 온 쪽이 최대 30분 기다림
+
 ui:
   always_on_top: true             # 처음 켤 때 기본값(창에서 바꾸면 data/ui_state.json에 기억)
   alerts: true

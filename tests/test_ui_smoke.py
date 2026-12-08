@@ -210,3 +210,23 @@ def test_preopen_bar_and_close_guide(app, tmp_path):
     w.on_snapshot(replace(snapshot(), data_src="close", data_src_day=date(2026, 12, 7), close_src="minute"))
     assert "15:30 장 마감 값(12/7)" in w.guide.text() and "거래대금은 애프터마켓 포함" in w.guide.text()
     w.close()
+
+
+def test_auto_quit_only_auto_started_after_snapshot(app, tmp_path):
+    from datetime import time
+
+    from goldkey.ui.main_window import MainWindow
+    cfg = Config(kiwoom=KiwoomConfig(), db_path=tmp_path / "m.db")
+    morning = datetime(2026, 12, 9, 8, 15, tzinfo=KST)
+    w = MainWindow(cfg, ui_state_path=tmp_path / "ui.json", start_worker=False, auto_quit=time(16, 0),
+                   started_at=morning)
+    assert not w.check_auto_quit(datetime(2026, 12, 9, 15, 59, tzinfo=KST))       # 16:00 전
+    assert not w.check_auto_quit(datetime(2026, 12, 9, 16, 5, tzinfo=KST))        # 스냅샷 아직 없음
+    w.store.save_close_snapshot(date(2026, 12, 9), "live", [], [], [])
+    assert w.check_auto_quit(datetime(2026, 12, 9, 16, 5, tzinfo=KST))            # 스냅샷 뒤 16:00 → 닫음
+    hand = MainWindow(cfg, ui_state_path=tmp_path / "ui2.json", start_worker=False, started_at=morning)
+    assert not hand.check_auto_quit(datetime(2026, 12, 9, 17, 0, tzinfo=KST))     # 손으로 켠 앱은 안 닫힘
+    hand.close()
+    late = MainWindow(cfg, ui_state_path=tmp_path / "ui3.json", start_worker=False, auto_quit=time(16, 0),
+                      started_at=datetime(2026, 12, 10, 8, 15, tzinfo=KST))
+    assert late.check_auto_quit(datetime(2026, 12, 10, 16, 31, tzinfo=KST))      # 스냅샷 없어도 30분 지나면 닫음

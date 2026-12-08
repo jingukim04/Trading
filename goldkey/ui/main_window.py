@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 import sys
+from datetime import datetime, time, timedelta
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -31,8 +32,10 @@ from PySide6.QtWidgets import (
 
 from goldkey import platform_utils
 from goldkey.app.state import Snapshot
+from goldkey.clock import now_kst
 from goldkey.config import ROOT, Config, load_config
 from goldkey.db.store import Store
+from goldkey.logic.session import is_trading_day
 from goldkey.ui.leader_center import (
     UNTHEMED_KEY,
     CardsPanel,
@@ -54,9 +57,12 @@ RT_TEXT = {"connected": "실시간 연결", "connecting": "실시간 연결 중"
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, cfg: Config, *, ui_state_path=None, start_worker: bool = True) -> None:
+    def __init__(self, cfg: Config, *, ui_state_path=None, start_worker: bool = True,
+                 auto_quit: time | None = None, started_at: datetime | None = None) -> None:
         super().__init__()
         self.cfg = cfg
+        self.auto_quit = auto_quit                   # 자동 실행으로 띄웠을 때만(손으로 켠 앱은 안 닫힘)
+        self.started_at = started_at or now_kst()
         self.setWindowTitle("황금키 주도센터")
         self.state = UiState(ui_state_path or ROOT / "data" / "ui_state.json",
                              {"always_on_top": cfg.ui.always_on_top, "alerts": cfg.ui.alerts,
@@ -79,6 +85,25 @@ class MainWindow(QMainWindow):
             self.worker.failed.connect(self.on_failed)
             self.worker.start()
         self._setup_tray()
+        if self.auto_quit is not None:
+            self._quit_timer = QTimer(self)
+            self._quit_timer.timeout.connect(lambda: self.check_auto_quit(now_kst()))
+            self._quit_timer.start(30_000)
+
+    def check_auto_quit(self, now: datetime) -> bool:
+        """자동 실행으로 띄운 앱: 장 운영일 auto.quit_at 뒤, 그날 장 마감 스냅샷이 저장됐으면 닫는다
+        (저장이 안 됐어도 30분 더 지나면 닫음). 닫히면 caffeinate가 풀려 맥이 다시 잠들 수 있다."""
+        q = self.auto_quit
+        if q is None or not is_trading_day(now.date(), self.cfg.market.holidays) or now.time() < q:
+            return False
+        if self.started_at.date() == now.date() and self.started_at.time() >= self.cfg.schedule.close:
+            return False                     # 장 마감 뒤에 띄운 앱은 장 마감 값을 보려는 것: 닫지 않음
+        late = now >= datetime.combine(now.date(), q, now.tzinfo) + timedelta(minutes=30)
+        if self.store.close_snapshot(now.date()) is None and not late:
+            return False
+        logging.getLogger("goldkey.ui").info("자동 종료(%s): 장 마감 스냅샷 저장 뒤", q.strftime("%H:%M"))
+        self.close()
+        return True
 
     # ------------------------------------------------------------ 구성
     def _build(self) -> None:
@@ -335,7 +360,7 @@ class MainWindow(QMainWindow):
             self.worker.request_rebuild()
 
 
-def run_app() -> int:
+def run_app(auto: bool = False) -> int:
     from goldkey.app.applock import AppAlreadyRunning, AppLock
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -345,10 +370,14 @@ def run_app() -> int:
     try:
         lock.acquire()      # 앱은 하나만(두 번째 앱이 첫 앱의 실시간 연결을 끊지 않게)
     except AppAlreadyRunning:
+        if auto:                # 자동 실행: 창을 띄우지 않고 로그만
+            logging.getLogger("goldkey.ui").info("주도센터 앱이 이미 켜져 있어 자동 실행은 끝냄")
+            return 0
         QMessageBox.warning(None, "주도센터", "주도센터 앱이 이미 켜져 있습니다.")
         return 1
     try:
-        win = MainWindow(load_config())
+        cfg = load_config()
+        win = MainWindow(cfg, auto_quit=cfg.auto.quit_at if auto else None)
         win.show()
         return app.exec()
     finally:

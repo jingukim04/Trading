@@ -185,3 +185,35 @@ async def test_base_close_without_snapshot_skips_compare(server, fake_time, stor
     server.add("ka10095", watch([("000001", 10350, "20261207"), ("000002", 10400, "20261207")]))
     r = await run_base_close(make_client(server, fake_time), store, CFG, now=lambda: MON_0840)
     assert r.snap_src == "" and r.snap_diffs == []
+
+
+async def test_daily_retries_failed_codes_once(server, fake_time, store):
+    # 2026-12-07 밤: 시작 직후 네트워크 오류로 203종목이 빠졌다 → 끝에 한 번 더 받기
+    rows = [("20261207", 10600, +200), ("20261204", 10300, -200), ("20261203", 10400, +300)]
+    server.add("ka10081", {"return_code": 99, "return_msg": "일시 오류"})      # 000001 첫 바퀴 실패
+    server.add("ka10081", ka10081(rows))                                       # 000002
+    server.add("ka10081", ka10081(rows))                                       # 000001 다시 받기
+    slept = []
+
+    async def sleep(sec):
+        slept.append(sec)
+
+    night = datetime(2026, 12, 7, 20, 30, tzinfo=KST)
+    r = await run_daily(make_client(server, fake_time), store, CFG, now=lambda: night, sleep=sleep)
+    assert r.retried == 1 and r.retried_ok == 1 and r.failed == [] and slept == [10.0]
+    assert max(store.daily_close_meta("000001")) == D(2026, 12, 7) and r.new_bars == 2
+
+
+async def test_daily_reports_codes_still_failing(server, fake_time, store):
+    server.add("ka10081", {"return_code": 99, "return_msg": "일시 오류"})                        # 000001
+    server.add("ka10081", ka10081([("20261207", 10600, +200), ("20261204", 10300, -200)]))   # 000002
+    server.add("ka10081", {"return_code": 99, "return_msg": "일시 오류"})                        # 000001 다시
+
+    async def sleep(sec):
+        pass
+
+    night = datetime(2026, 12, 7, 20, 30, tzinfo=KST)
+    r = await run_daily(make_client(server, fake_time), store, CFG, codes=["000001", "000002"], now=lambda: night,
+                        sleep=sleep)
+    assert r.retried == 1 and r.retried_ok == 0
+    assert [c for c, _ in r.failed] == ["000001"] and "일시 오류" in r.failed[0][1]

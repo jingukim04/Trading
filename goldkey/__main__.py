@@ -130,6 +130,12 @@ async def _close_job(args: argparse.Namespace) -> int:
                           + f" · 대상 {r.targets} · 처리 {r.done} · 이미 채움 {r.skipped_done} · 새 봉 {r.new_bars} · "
                           f"정규장 종가로 고침 {r.fixed_bars} · 지표 다시 계산 {r.recomputed} · 실패 {len(r.failed)} · "
                           f"키움 호출 {r.calls}회 · {r.seconds / 60:.1f}분")
+                    if r.retried:
+                        print(f"첫 바퀴 실패 {r.retried}종목을 다시 받음 · 그중 성공 {r.retried_ok}")
+                    if r.failed:
+                        print(f"실패 종목 {len(r.failed)}개(다시 받아도 실패):")
+                        for code, why in r.failed:
+                            print(f"  {code} {names.get(code, '')} {why}")
                     if r.adj_changed:
                         print(f"수정주가가 바뀐 종목 {len(r.adj_changed)}개(손대지 않음) → "
                               f"job backfill --codes {','.join(r.adj_changed[:20])} --redo")
@@ -295,7 +301,12 @@ def main(argv: list[str] | None = None) -> int:
     bf.add_argument("--redo", action="store_true", help="이미 받은 종목도 다시 받기")
     bf.add_argument("--no-list", action="store_true", help="종목 목록(ka10099) 갱신 생략")
     jobs.add_parser("themes", help="키움 테마 캐시 다시 받기(ka90001 → ka90002, 장 전에 한 번)")
-    sub.add_parser("run", help="주도센터 창 띄우기")
+    rn = sub.add_parser("run", help="주도센터 창 띄우기")
+    rn.add_argument("--auto", action="store_true",
+                    help="자동 실행용: 이미 켜져 있으면 창 없이 끝내고, auto.quit_at에 장 마감 스냅샷 뒤 스스로 닫힘")
+    au = sub.add_parser("auto", help="매일 자동 실행(launchd·작업 스케줄러가 부름). 장 운영일이 아니면 아무것도 안 함")
+    au.add_argument("kind", choices=["morning", "night"],
+                    help="morning: job daily → base-close(오늘 기준가 나올 때까지) → 앱 / night: job daily")
     dj = jobs.add_parser("daily", help="밤 일봉 갱신: 새 봉 추가, 전날 종가를 정규장 종가로, 지표 계산(평일 20:10 뒤)")
     dj.add_argument("--codes", help="쉼표로 구분한 종목코드만")
     dj.add_argument("--redo", action="store_true", help="이미 채운 종목도 다시")
@@ -329,7 +340,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "run":
             from goldkey.ui.main_window import run_app
-            return run_app()
+            return run_app(auto=args.auto)
+        if args.cmd == "auto":
+            from goldkey.jobs import auto
+            return auto.main(args.kind, load_config())
         if args.cmd == "job" and args.job == "themes":
             return asyncio.run(_themes())
         if args.cmd == "job" and args.job in ("daily", "regular-close", "base-close"):

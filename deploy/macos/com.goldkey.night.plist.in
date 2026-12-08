@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 황금키 밤 자동 실행: 평일 20:30. 장 운영일이면 job daily(약 13분).
+     caffeinate -i -s: 작업 동안 맥이 잠들지 않게(화면은 꺼져도 됨).
+     그 시각에 맥이 자고 있었으면 launchd가 깨어난 뒤 한 번 실행한다(아침 작업과는 data/auto.lock으로 순서를 지킴).
+     install.sh가 {{UV}} {{ROOT}} {{LOGS}}를 채워 ~/Library/LaunchAgents에 넣는다. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.goldkey.night</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/caffeinate</string>
+    <string>-i</string>
+    <string>-s</string>
+    <string>{{UV}}</string>
+    <string>run</string>
+    <string>--project</string>
+    <string>{{ROOT}}</string>
+    <string>python</string>
+    <string>-m</string>
+    <string>goldkey</string>
+    <string>auto</string>
+    <string>night</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>{{ROOT}}</string>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>20</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>20</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>20</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>20</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>20</integer><key>Minute</key><integer>30</integer></dict>
+  </array>
+  <key>StandardOutPath</key>
+  <string>{{LOGS}}/launchd-night.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{LOGS}}/launchd-night.log</string>
+  <key>ProcessType</key>
+  <string>Standard</string>
+</dict>
+</plist>

@@ -9,8 +9,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
@@ -37,7 +38,9 @@ class DailyResult:
     issues: list[Issue] = field(default_factory=list)
     adj_changed: list[str] = field(default_factory=list)
     need_backfill: list[str] = field(default_factory=list)
-    failed: list[tuple[str, str]] = field(default_factory=list)
+    failed: list[tuple[str, str]] = field(default_factory=list)   # 다시 받아도 실패한 (종목, 이유)
+    retried: int = 0                        # 첫 바퀴에서 실패해 끝에 다시 받은 종목 수
+    retried_ok: int = 0                     # 그중 성공
     changed: list[str] = field(default_factory=list)
     recomputed: int = 0
     calls: int = 0
@@ -57,7 +60,8 @@ def last_complete_day(now: datetime, cfg: Config) -> tuple[date, bool]:
 
 async def run_daily(client: KiwoomClient, store: Store, cfg: Config, *, codes: list[str] | None = None,
                     redo: bool = False, now: Callable[[], datetime] = now_kst,
-                    progress_every: int = 250, recompute: bool = True) -> DailyResult:
+                    progress_every: int = 250, recompute: bool = True, retry_wait_sec: float = 10.0,
+                    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> DailyResult:
     start = cfg.backfill.aftermarket_start
     t_now = now()
     target, excluded = last_complete_day(t_now, cfg)
@@ -65,23 +69,18 @@ async def run_daily(client: KiwoomClient, store: Store, cfg: Config, *, codes: l
     targets = codes or [s.code for s in store.universe() if s.kind == "common"]
     res.targets = len(targets)
     calls0, t0 = client.request_count, time.monotonic()
-    for i, code in enumerate(targets, 1):
+
+    async def one(code: str) -> str | None:
+        """한 종목 처리. 실패하면 이유를 돌려준다."""
         meta = store.daily_close_meta(code)
-        if not meta:
-            res.need_backfill.append(code)
-            continue
-        if not redo and max(meta) >= target:
-            res.skipped_done += 1                   # 이어받기: 이미 채움
-            continue
         try:
             rows = await daily_bars(client, code, base_dt=t_now.date(), max_pages=1)
         except KiwoomError as exc:
-            res.failed.append((code, str(exc)))
-            continue
+            return str(exc)
         fixed, issues = fix_series(to_raw(rows), start, code)   # 오늘 덜 끝난 봉도 전날 정규장 종가 계산엔 쓸 수 있음
         if adj_mismatch(fixed, meta):
             res.adj_changed.append(code)
-            continue
+            return None
         new = [fb for fb in fixed if fb.bar.date not in meta and fb.bar.date <= target]
         with store.transaction() as conn:
             added = store.insert_new_daily(code, new, conn)
@@ -92,8 +91,33 @@ async def run_daily(client: KiwoomClient, store: Store, cfg: Config, *, codes: l
         if added or fixed_n:
             res.changed.append(code)
         res.done += 1
+        return None
+
+    failed: list[tuple[str, str]] = []
+    for i, code in enumerate(targets, 1):
+        meta = store.daily_close_meta(code)
+        if not meta:
+            res.need_backfill.append(code)
+            continue
+        if not redo and max(meta) >= target:
+            res.skipped_done += 1                   # 이어받기: 이미 채움
+            continue
+        why = await one(code)
+        if why is not None:
+            failed.append((code, why))
         if progress_every and i % progress_every == 0:
             print(f"[{i}/{len(targets)}] {time.monotonic() - t0:.0f}초", flush=True)
+    if failed:
+        # 2026-12-07 밤: 시작 직후 1분 동안 네트워크 오류로 203종목이 빠졌다 → 끝에 한 번 더 받는다
+        res.retried = len(failed)
+        print(f"실패 {len(failed)}종목을 {retry_wait_sec:g}초 뒤 한 번 더 받습니다", flush=True)
+        await sleep(retry_wait_sec)
+        for code, _ in failed:
+            why = await one(code)
+            if why is None:
+                res.retried_ok += 1
+            else:
+                res.failed.append((code, why))
     res.calls = client.request_count - calls0
     if recompute and res.changed:
         res.recomputed, _ = indicators.recompute_all(store, cfg, res.changed, progress_every=0)
