@@ -53,8 +53,8 @@ def test_morning_order_and_base_close_retry(tmp_path):
     d, clock, notes, launched = deps(tmp_path, datetime(2026, 12, 9, 8, 10, tzinfo=KST),
                                      {"job base-close": [2, 2, 0]})
     assert auto.run_morning(CFG, d) == 0
-    assert d.calls == [["job", "daily"], ["job", "base-close"], ["job", "base-close"], ["job", "base-close"],
-                       ["run", "--auto"]]
+    assert d.calls == [["job", "stocks"], ["job", "finance", "--screen-only"], ["job", "daily"],
+                       ["job", "base-close"], ["job", "base-close"], ["job", "base-close"], ["run", "--auto"]]
     assert clock.t == datetime(2026, 12, 9, 8, 20, tzinfo=KST)          # 5분 간격 두 번 기다림
     assert notes == [] and launched == [["run", "--auto"]]
 
@@ -94,6 +94,29 @@ def test_app_not_launched_when_running_or_after_close(tmp_path):
 def test_night_runs_daily(tmp_path):
     d, _, notes, _ = deps(tmp_path, datetime(2026, 12, 9, 20, 30, tzinfo=KST))
     assert auto.run_night(CFG, d) == 0 and d.calls == [["job", "daily"]] and notes == []
+
+
+def test_morning_stocks_failure_notifies_and_continues(tmp_path):
+    d, _, notes, launched = deps(tmp_path, datetime(2026, 12, 9, 8, 10, tzinfo=KST), {"job stocks": [1]})
+    assert auto.run_morning(CFG, d) == 1
+    assert ["job", "daily"] in d.calls and launched == [["run", "--auto"]]
+    assert any("종목 목록 갱신 실패" in n for n in notes)
+
+
+def test_night_friday_runs_finance(tmp_path):
+    d, _, notes, _ = deps(tmp_path, datetime(2026, 12, 11, 20, 30, tzinfo=KST))          # 금요일
+    assert auto.run_night(CFG, d) == 0 and d.calls == [["job", "daily"], ["job", "finance"]]
+    d, _, notes, _ = deps(tmp_path, datetime(2026, 12, 11, 20, 30, tzinfo=KST), {"job finance": [2]})
+    assert auto.run_night(CFG, d) == 2 and "job finance" in notes[0]
+
+
+def test_night_thursday_runs_finance_when_friday_is_holiday(tmp_path):
+    d, _, _, _ = deps(tmp_path, datetime(2026, 12, 24, 20, 30, tzinfo=KST))   # 12/25(금) 휴장 → 목요일
+    auto.run_night(CFG, d)
+    assert d.calls == [["job", "daily"], ["job", "finance"]]
+    d, _, _, _ = deps(tmp_path, datetime(2026, 12, 23, 20, 30, tzinfo=KST))   # 수요일은 안 함
+    auto.run_night(CFG, d)
+    assert d.calls == [["job", "daily"]]
 
 
 def test_lock_waits_then_gives_up(tmp_path):

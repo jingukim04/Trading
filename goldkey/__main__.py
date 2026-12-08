@@ -43,10 +43,10 @@ async def _stocks() -> int:
             new, gone = [], []
             async with KiwoomClient(load_kiwoom_credentials(), cfg.kiwoom, exchange=cfg.exchange) as client:
                 counts = await refresh_stock_list(client, store, deactivate=True, new_codes=new, gone_codes=gone)
-            names = {s.code: s.name for s in store.universe()}
             print(f"종목 목록 갱신: {', '.join(f'{k} {v}' for k, v in sorted(counts.items()))}")
-            print(f"  새로 생긴 종목 {len(new)}개" + (": " + ", ".join(f"{c} {names.get(c, '')}".strip()
-                                                         for c in new[:30]) if new else ""))
+            desc = [(c, store.stock(c)) for c in new]
+            print(f"  새로 생긴 종목 {len(new)}개" + (": " + ", ".join(f"{c} {s.name}({s.kind})" if s else c
+                                                         for c, s in desc[:30]) if new else ""))
             print(f"  목록에서 없어진 종목 {len(gone)}개(active=0)" + (": " + ", ".join(gone[:30]) if gone else ""))
             status, message = "ok", f"new={len(new)} gone={len(gone)}"
             return 0
@@ -210,7 +210,13 @@ async def _close_job(args: argparse.Namespace) -> int:
                         print(f"수정주가가 바뀐 종목 {len(r.adj_changed)}개(손대지 않음) → "
                               f"job backfill --codes {','.join(r.adj_changed[:20])} --redo")
                     if r.need_backfill:
-                        print(f"일봉이 없는 종목 {len(r.need_backfill)}개(새 상장 등) → job backfill로 받기")
+                        print(f"일봉이 없는 종목 {len(r.need_backfill)}개(새 상장 등) · 백필 {len(r.new_listed_done)}"
+                              + (f": {', '.join(f'{c} {names.get(c, "")}'.strip() for c in r.new_listed_done[:20])}"
+                                 if r.new_listed_done else "")
+                              + (f" · 백필 실패 {len(r.new_listed_failed)}" if r.new_listed_failed else ""))
+                        rest = len(r.need_backfill) - len(r.new_listed_done) - len(r.new_listed_failed)
+                        if rest > 0:
+                            print(f"  남은 {rest}개는 다음 job daily 또는 job backfill로")
                     _print_issues(r.issues, names)
                     message = f"new={r.new_bars} fixed={r.fixed_bars} failed={len(r.failed)} calls={r.calls}"
                     rc = 0 if not r.failed else 2

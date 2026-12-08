@@ -1,10 +1,11 @@
 """매일 자동 실행(`python -m goldkey auto morning|night`). 맥은 launchd(deploy/macos), 윈도우는 작업 스케줄러.
 
 - 장 운영일이 아니면(주말, config market.holidays) 아무것도 하지 않는다.
-- morning: ① job daily(밤에 맥이 자고 있어 빠진 전날 봉 채우기)
-           ② job base-close(아직 오늘 기준가가 없으면 auto.base_close_retry_min마다, auto.base_close_until까지)
-           ③ 주도센터 앱(`run --auto`)으로 이 프로세스를 바꾼다(exec). 맥이 잠들지 않게 하는 caffeinate는 plist가 감싼다.
-- night:   job daily.
+- morning: ① job stocks(종목 목록 ka10099: 관리종목·새 상장) ② job finance --screen-only(재무 판정, DB만)
+           ③ job daily(밤에 맥이 자고 있어 빠진 전날 봉 채우기 + 새 상장 백필)
+           ④ job base-close(아직 오늘 기준가가 없으면 auto.base_close_retry_min마다, auto.base_close_until까지)
+           ⑤ 주도센터 앱(`run --auto`)으로 이 프로세스를 바꾼다(exec). 맥이 잠들지 않게 하는 caffeinate는 plist가 감싼다.
+- night:   job daily, 그 주 마지막 장 운영일(보통 금요일)이면 이어서 job finance(DART 수집·판정).
 - 아침·밤 작업이 겹치지 않게 data/auto.lock을 잡는다(늦게 온 쪽이 auto.lock_wait_min까지 기다림).
 - 단계가 실패하면 platform_utils.notify로 알린다(키·토큰은 넣지 않는다).
 흐름은 OS와 무관하다. OS 전용 내용(launchd, caffeinate)은 deploy/macos에만 둔다.
@@ -25,9 +26,8 @@ from pathlib import Path
 from goldkey import platform_utils
 from goldkey.clock import now_kst
 from goldkey.config import ROOT, Config
-from goldkey.logic.session import is_trading_day
-
-from goldkey.logging_setup import RedactingFormatter  # noqa: E402
+from goldkey.logging_setup import RedactingFormatter
+from goldkey.logic.session import is_last_trading_day_of_week, is_trading_day
 
 log = logging.getLogger("goldkey.auto")
 
@@ -117,6 +117,15 @@ def run_morning(cfg: Config, deps: Deps) -> int:
         return 1
     worst = 0
     try:
+        # ① 종목 목록(ka10099): 관리종목·새 상장 반영. 실패해도 알림만 내고 계속(어제 목록으로)
+        rc = _step("job stocks", ["job", "stocks"], deps)
+        _notify_rc("job stocks", rc, deps, f"종목 목록 갱신 실패(rc {rc}), 어제 목록으로 계속")
+        worst = max(worst, rc)
+        # ② 재무 판정을 DB만으로 다시(새 관리종목 반영, DART 호출 없음)
+        rc = _step("job finance --screen-only", ["job", "finance", "--screen-only"], deps)
+        _notify_rc("job finance --screen-only", rc, deps, f"재무 판정 실패(rc {rc})")
+        worst = max(worst, rc)
+        # ③ 빠진 전날 봉 + 새 상장 종목 백필
         rc = _step("job daily", ["job", "daily"], deps)
         _notify_rc("job daily", rc, deps, "실패 종목이 있음" if rc == 2 else f"실패(rc {rc})")
         worst = max(worst, rc)
@@ -159,7 +168,13 @@ def run_night(cfg: Config, deps: Deps) -> int:
     try:
         rc = _step("job daily", ["job", "daily"], deps)
         _notify_rc("job daily", rc, deps, "실패 종목이 있음" if rc == 2 else f"실패(rc {rc})")
-        return rc
+        worst = rc
+        # 그 주 마지막 장 운영일 밤(보통 금요일, 금요일이 휴장이면 목요일): DART 재무·감사의견 수집과 판정
+        if is_last_trading_day_of_week(now.date(), cfg.market.holidays):
+            rc = _step("job finance", ["job", "finance"], deps)
+            _notify_rc("job finance", rc, deps, "일부 실패 또는 DART 호출 멈춤선" if rc == 2 else f"실패(rc {rc})")
+            worst = max(worst, rc)
+        return worst
     finally:
         _unlock(fh)
 

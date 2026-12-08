@@ -366,3 +366,12 @@ async def test_preopen_without_snapshot_marks_preopen(server, fake_time, store):
     snap = snaps[-1]
     assert snap.preopen and snap.market_day is None and snap.data_src == "db"
     await s.client.aclose()
+
+
+async def test_snapshot_carries_finance_fail_reasons(server, fake_time, store):
+    store.replace_finance_screen(date(2026, 12, 7), [
+        ("000001", False, "fail", {"status": "fail", "fails": ["managed"], "unknown": [], "warnings": []}),
+        ("000002", True, "unknown", {"status": "unknown", "fails": [], "unknown": ["no_corp_code"], "warnings": []})])
+    s, _, _ = svc(server, fake_time, store, SUN)
+    snap = s.snapshot()
+    assert snap.fin_fail == {"000001": "관리종목"}

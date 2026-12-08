@@ -5,6 +5,8 @@
 - 이미 있는 날짜의 원래 종가가 DB close_ext와 다르면 수정주가가 바뀐 것: 손대지 않고 '다시 백필' 목록으로.
 - 20:10 전에 돌리면 오늘 봉은 넣지 않는다(애프터마켓이 20:00까지라 덜 끝난 값).
 - 다음 날 아침 `job base-close`가 마지막 봉(오늘)을 기준가로 고친다.
+- 일봉이 없는 종목(새 상장 등, 아침 `job stocks`가 목록에 넣음)은 끝에 `run_backfill`로 일봉 3년·월봉·지표까지
+  받는다(한 번에 backfill.new_listing_max개, 종목당 키움 약 4회).
 """
 
 from __future__ import annotations
@@ -38,6 +40,8 @@ class DailyResult:
     issues: list[Issue] = field(default_factory=list)
     adj_changed: list[str] = field(default_factory=list)
     need_backfill: list[str] = field(default_factory=list)
+    new_listed_done: list[str] = field(default_factory=list)      # 그중 이번에 백필한 종목
+    new_listed_failed: list[tuple[str, str]] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)   # 다시 받아도 실패한 (종목, 이유)
     retried: int = 0                        # 첫 바퀴에서 실패해 끝에 다시 받은 종목 수
     retried_ok: int = 0                     # 그중 성공
@@ -61,7 +65,8 @@ def last_complete_day(now: datetime, cfg: Config) -> tuple[date, bool]:
 async def run_daily(client: KiwoomClient, store: Store, cfg: Config, *, codes: list[str] | None = None,
                     redo: bool = False, now: Callable[[], datetime] = now_kst,
                     progress_every: int = 250, recompute: bool = True, retry_wait_sec: float = 10.0,
-                    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> DailyResult:
+                    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+                    backfill_new: bool = True) -> DailyResult:
     start = cfg.backfill.aftermarket_start
     t_now = now()
     target, excluded = last_complete_day(t_now, cfg)
@@ -118,6 +123,18 @@ async def run_daily(client: KiwoomClient, store: Store, cfg: Config, *, codes: l
                 res.retried_ok += 1
             else:
                 res.failed.append((code, why))
+    if backfill_new and res.need_backfill and cfg.backfill.new_listing_max > 0:
+        from goldkey.jobs.backfill import BackfillAborted, run_backfill
+        todo = res.need_backfill[:cfg.backfill.new_listing_max]
+        print(f"일봉이 없는 종목 {len(res.need_backfill)}개 중 {len(todo)}개 백필(새 상장 등)", flush=True)
+        try:
+            bf = await run_backfill(client, store, cfg, codes=todo, refresh_list=False, now=now,
+                                    progress=lambda *a: None)
+            failed_codes = {c for c, _ in bf.failed}
+            res.new_listed_failed = list(bf.failed)
+            res.new_listed_done = [c for c in todo if c not in failed_codes and store.daily_close_meta(c)]
+        except BackfillAborted as exc:
+            res.new_listed_failed = [(c, str(exc)) for c in todo]
     res.calls = client.request_count - calls0
     if recompute and res.changed:
         res.recomputed, _ = indicators.recompute_all(store, cfg, res.changed, progress_every=0)

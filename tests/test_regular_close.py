@@ -266,3 +266,31 @@ async def test_adj_close_dry_run_then_apply(server, fake_time, store):
     m = store.daily_close_meta("000001")
     assert r2.applied == 2 and m[D(2026, 12, 3)][:3] == (10700, 10400, "next_day")
     assert m[D(2026, 12, 4)][:3] == (10300, 10300, "base")
+
+
+async def test_daily_backfills_new_listing(server, fake_time, store):
+    """일봉이 없는 새 종목은 job daily 끝에 일봉·월봉·지표까지 받는다."""
+    from tests.test_backfill import daily_page, monthly_page
+    store.upsert_stocks([StockRow("000003", "새상장", "KOSDAQ", "10", "common")])
+    rows = [("20261207", 10600, +200), ("20261204", 10300, -200), ("20261203", 10400, +300)]
+    server.add("ka10081", ka10081(rows))
+    server.add("ka10081", ka10081(rows))
+    server.add("ka10081", daily_page(start=D(2026, 11, 2), n=25))     # 새 종목 수정주가
+    server.add("ka10081", daily_page(start=D(2026, 11, 2), n=25))     # 수정 전 1쪽
+    server.add("ka10083", monthly_page())
+    night = datetime(2026, 12, 7, 20, 30, tzinfo=KST)
+    r = await run_daily(make_client(server, fake_time), store, CFG, now=lambda: night)
+    assert r.need_backfill == ["000003"] and r.new_listed_done == ["000003"] and not r.new_listed_failed
+    assert len(store.daily("000003")) == 25 and store.chart_stats("000003") is not None
+    assert len(server.calls("ka10081")) == 4 and len(server.calls("ka10083")) == 1
+
+
+async def test_daily_new_listing_limit(server, fake_time, store):
+    from dataclasses import replace
+    store.upsert_stocks([StockRow("000003", "새상장", "KOSDAQ", "10", "common")])
+    rows = [("20261207", 10600, +200), ("20261204", 10300, -200)]
+    server.add("ka10081", ka10081(rows))
+    server.add("ka10081", ka10081(rows))
+    cfg = replace(CFG, backfill=replace(CFG.backfill, new_listing_max=0))
+    r = await run_daily(make_client(server, fake_time), store, cfg, now=lambda: datetime(2026, 12, 7, 20, 30, tzinfo=KST))
+    assert r.need_backfill == ["000003"] and r.new_listed_done == []

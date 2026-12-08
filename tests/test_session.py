@@ -43,3 +43,18 @@ def test_supply_alert_once_per_day():
     assert not DailyOnce(S, HOL).check(at(2026, 12, 25, 9, 50))
     assert not DailyOnce(S, HOL).check(at(2026, 12, 7, 15, 30))
     assert DailyOnce(S, HOL, at=time(11, 0)).check(at(2026, 12, 7, 11, 0))
+
+
+def test_applies_to_day_and_last_trading_day_of_week():
+    from goldkey.logic.session import applies_to_day, is_last_trading_day_of_week, next_trading_day
+    hol = {date(2026, 12, 25)}
+    close = time(15, 30)
+    assert applies_to_day(datetime(2026, 12, 9, 8, 10, tzinfo=KST), close, hol) == date(2026, 12, 9)
+    assert applies_to_day(datetime(2026, 12, 9, 20, 30, tzinfo=KST), close, hol) == date(2026, 12, 10)
+    assert applies_to_day(datetime(2026, 12, 11, 21, 0, tzinfo=KST), close, hol) == date(2026, 12, 14)   # 금 밤 → 월
+    assert applies_to_day(datetime(2026, 12, 24, 21, 0, tzinfo=KST), close, hol) == date(2026, 12, 28)   # 성탄 휴장
+    assert next_trading_day(date(2026, 12, 24), hol) == date(2026, 12, 28)
+    assert is_last_trading_day_of_week(date(2026, 12, 11), hol)
+    assert not is_last_trading_day_of_week(date(2026, 12, 10), hol)
+    assert is_last_trading_day_of_week(date(2026, 12, 24), hol)          # 금요일 휴장 → 목요일
+    assert not is_last_trading_day_of_week(date(2026, 12, 12), hol)      # 토요일
