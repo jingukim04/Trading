@@ -56,10 +56,10 @@ class FinanceResult:
 async def run_finance(dart: DartClient | None, store: Store, cfg: Config, *, now: datetime,
                       codes: list[str] | None = None, screen_only: bool = False, full_audit: bool = False,
                       dart_dir: Path = DART_DIR, report_path: Path | None = REPORT_PATH,
-                      progress: Callable[[str], None] | None = print) -> FinanceResult:
+                      progress: Callable[[str], None] | None = None) -> FinanceResult:
     started = time.monotonic()
     res = FinanceResult()
-    say = progress or (lambda _m: None)
+    say = progress or (lambda m: print(m, flush=True))
     universe = store.universe()
     if codes:
         want = set(codes)

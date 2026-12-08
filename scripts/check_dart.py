@@ -74,7 +74,8 @@ async def show(dart: DartClient, store: Store, cfg, code: str, label: str) -> No
         ratio = 1 - bal.total_equity / bal.capital_stock if bal.capital_stock else None
         print(f"  자본: {bal.label}(기말 {bal.period_end}, {bal.fs_div_bs}) {VIEWER}{bal.rcept_no}")
         print(f"    자본총계 {eok(bal.total_equity)} ({bal.total_equity:,}원) · 자본금 {eok(bal.capital_stock)} "
-              f"({bal.capital_stock:,}원) · 잠식률 " + ("-" if ratio is None else f"{ratio * 100:.1f}%"))
+              f"({bal.capital_stock:,}원) · " + ("잠식률 -" if ratio is None else
+                                            f"잠식률 {ratio * 100:.1f}%" if ratio > 0 else "잠식 없음"))
     if an:
         arows = await audit_rows(dart, corp, an.bsns_year)
         cur = [r for r in arows if "당기" in "".join(r.bsns_year.split())]

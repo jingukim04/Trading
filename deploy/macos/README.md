@@ -4,8 +4,8 @@
 
 | 언제 | 명령 | 하는 일 |
 | --- | --- | --- |
-| 평일 08:10 | `auto morning` | 장 운영일이면 ① `job daily`(밤에 빠진 전날 봉) ② `job base-close`(오늘 기준가가 없으면 5분마다, 08:55까지) ③ 주도센터 앱(16:00 장 마감 스냅샷 뒤 스스로 닫힘) |
-| 평일 20:30 | `auto night` | 장 운영일이면 `job daily` |
+| 평일 08:10 | `auto morning` | 장 운영일이면 ⓐ `job stocks`(종목 목록) ⓑ `job finance --screen-only`(재무 판정, DART 호출 없음) ① `job daily`(밤에 빠진 전날 봉, 새 상장 백필) ② `job base-close`(오늘 기준가가 없으면 5분마다, 08:55까지) ③ 주도센터 앱(16:00 장 마감 스냅샷 뒤 스스로 닫힘) |
+| 평일 20:30 | `auto night` | 장 운영일이면 `job daily`, 그 주 마지막 장 운영일(보통 금요일)이면 이어서 `job finance`(DART 재무·감사의견) |
 
 - 주말·휴장일(config `market.holidays`)은 아무것도 안 한다.
 - 실패하면 맥 알림이 뜬다. 아침·밤 작업이 겹치면 `data/auto.lock`으로 차례를 지킨다.

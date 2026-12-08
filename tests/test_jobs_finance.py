@@ -17,7 +17,8 @@ from goldkey.kiwoom.auth import KST
 from tests.conftest import FakeTime
 from tests.test_dart_client import corp_zip
 
-NOW = datetime(2026, 12, 8, 22, 0, tzinfo=KST)        # 화요일 밤 → 적용 거래일 12/9
+NOW = datetime(2026, 12, 8, 22, 0, tzinfo=KST)
+QUIET = lambda _m: None  # noqa: E731        # 화요일 밤 → 적용 거래일 12/9
 
 
 def acct(sc, fs, sj, nm, amt, prev, year, reprt, rcept, end):
@@ -94,7 +95,7 @@ async def test_collect_and_screen(store, tmp_path):
     srv = make_server()
     async with dart_for(srv) as d:
         res = await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=tmp_path / "r.csv",
-                                    progress=None)
+                                    progress=QUIET)
     # 주요계정 9종 × 1묶음 + corpCode 1 + 감사의견 3
     assert srv.paths.count("/api/fnlttMultiAcnt.json") == 9
     assert sorted(srv.audit_calls) == ["C0000001", "C0000002", "C0000003"]
@@ -119,10 +120,10 @@ async def test_collect_and_screen(store, tmp_path):
 
 async def test_audit_only_for_new_annual_report(store, tmp_path):
     async with dart_for(make_server()) as d:
-        await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=None)
+        await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=QUIET)
     srv = make_server(rcept1="R1-new")          # 000001만 새 사업보고서
     async with dart_for(srv) as d:
-        res = await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=None)
+        res = await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=QUIET)
     assert srv.audit_calls == ["C0000001"] and res.audit_targets == 1
     assert "/api/corpCode.xml" not in srv.paths            # 7일 안이라 저장본
 
@@ -131,27 +132,27 @@ async def test_no_audit_data_not_refetched(store, tmp_path):
     srv = make_server()
     srv.audits.pop("C0000003")                  # 013
     async with dart_for(srv) as d:
-        res = await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=None)
+        res = await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=QUIET)
     assert {s.code: s for s in res.screens}["000003"].unknowns == ("no_audit",)
     srv2 = make_server()
     async with dart_for(srv2) as d:
-        await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=None)
+        await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=QUIET)
     assert srv2.audit_calls == []
 
 
 async def test_screen_only_makes_no_calls(store, tmp_path):
     async with dart_for(make_server()) as d:
-        await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=None)
+        await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=QUIET)
     morning = datetime(2026, 12, 9, 8, 10, tzinfo=KST)
-    res = await job.run_finance(None, store, Config(), now=morning, screen_only=True, report_path=None, progress=None)
+    res = await job.run_finance(None, store, Config(), now=morning, screen_only=True, report_path=None, progress=QUIET)
     assert res.calls == 0 and res.trade_dt == date(2026, 12, 9) and res.counts == {"fail": 3, "unknown": 1}
 
 
 async def test_codes_keeps_other_rows(store, tmp_path):
     async with dart_for(make_server()) as d:
-        await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=None)
+        await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=QUIET)
     res = await job.run_finance(None, store, Config(), now=NOW, codes=["000001"], screen_only=True, report_path=None,
-                                progress=None)
+                                progress=QUIET)
     assert res.targets == 1
     _, saved = store.finance_screen()
     assert len(saved) == 4
@@ -169,7 +170,7 @@ async def test_limit_hit_keeps_partial(store, tmp_path):
     d = DartClient(DartKey("k" * 40), DartConfig(daily_limit=10, stop_ratio=1.0), usage=usage,
                    transport=httpx.MockTransport(srv.handler), clock=ft.monotonic, sleep=ft.sleep,
                    today=lambda: NOW.date())
-    res = await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=None)
+    res = await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=QUIET)
     await d.aclose()
     assert res.limit_hit and len(srv.paths) == 10
     assert res.screens       # 받은 것까지로 판정은 함

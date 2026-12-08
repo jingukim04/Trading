@@ -9,7 +9,7 @@
 - **주문 차단**: client는 허용 목록(아래 4장 표의 api-id)에 있는 것만 보내고 `kt`로 시작하는 api-id는 예외를 낸다. 테스트로 이를 확인한다.
 - **단위 통일**: DB에는 금액은 원(정수), 가격은 원(정수), 등락률은 %(실수)로 넣는다. 변환은 `kiwoom/parse.py` 한 곳에서 한다(예: ka10081 거래대금 백만원, ka10083 월봉 거래대금 원, ka10051 순매수 억원).
 - **종가 = 정규장 종가(2026-12-07)**: 판정(종가 돌파·골든크로스·끼·전일 종가)에 쓰는 `daily_bars.close`는 정규장 종가다. 2026-09-14 애프터마켓 시작 뒤 ka10081 종가는 20시 마지막 체결가라서, 원래 값은 `close_ext`에 남기고 `close`는 다음 날 기준가로 고친다(7장 12번). **한계**: 9/14 이후 고가·저가·시가·거래량·거래대금은 정규장 값을 알 수 없어 애프터마켓이 섞인 그대로다. 그래서 M2(고가 최고값)와 '거래량 2배'는 정규장 기준보다 조금 클 수 있다. **나중 후보**: 15:35(애프터마켓 전)에 ka10095로 정규장 시·고·저·종·거래량을 저장(앱 또는 작업 스케줄러).
-- **비밀값**: .env에서만 읽는다. 로그 포매터가 appkey/secret/token 패턴을 가린다. 토큰은 메모리에만 둔다.
+- **비밀값**: .env에서만 읽는다. 토큰은 메모리에만 둔다. **가림(2026-12-08 구현, `goldkey/logging_setup.py`)**: `redact()`가 `crtfc_key=…`·`appkey`·`secretkey`·`token`(쿼리·JSON 형태)·`Bearer …`, 그리고 .env에서 읽은 키 값 자체(`register_secret`, 키움 appkey·secretkey·발급받은 토큰·DART 키)를 `***`로 바꾼다. 모든 로그 핸들러는 `RedactingFormatter`(메시지 + 트레이스백 전체), 명령 진입점의 `실패: …` 출력·`sys.excepthook`·`KiwoomError`·`DartError` 메시지·job_runs 메시지도 redact를 거친다. DART 키는 URL 쿼리에 들어가므로 httpx 예외는 종류 이름만 남긴다. tests/test_redact.py로 확인.
 - **거래소 구분 한 값**: config의 `exchange`(KRX 또는 통합) 하나로 모든 시세 호출을 맞춘다. `kiwoom/rest.py`와 `realtime.py`가 이 값을 각 API 형식으로 바꿔 넣는다. **KRX로 정했다(2026-12-06).**
 
   | API | exchange=KRX | exchange=통합 |
@@ -38,7 +38,7 @@ Trading/
 ├─ goldkey/
 │  ├─ __main__.py               명령 진입점: run / job <이름> / init-db
 │  ├─ config.py                 config.yaml 읽어서 dataclass로, .env 읽기
-│  ├─ logging_setup.py          logs/ 날짜별 파일, 비밀값 가림 필터
+│  ├─ logging_setup.py          비밀값 가림(redact, RedactingFormatter, register_secret), setup_logging
 │  ├─ platform_utils.py         OS 전용 코드 전부: 알림, 소리, 항상 위, 작업 스케줄러 등록
 │  ├─ clock.py                  KST 현재 시각(장 운영일 판정은 다음 단계)
 │  ├─ db/
@@ -51,14 +51,16 @@ Trading/
 │  │  ├─ rest.py                API별 얇은 함수(ka10032 → list[RankRow] 등), 응답을 dataclass로
 │  │  └─ realtime.py            WebSocket 연결·재연결, 0B/0J 등록·해지, 조건검색(ka10171/10173), 100개 한도 관리
 │  ├─ dart/
-│  │  ├─ client.py              공시검색(list.json), 다중회사 주요계정, 감사의견, 고유번호(corpCode.xml), 일일 호출 수 기록
-│  │  └─ classify.py            공시 제목 → 호재/악재/판단 보류 (config의 키워드 규칙)
+│  │  ├─ client.py              DART 공통(간격·재시도·status 처리·하루 호출 수 api_usage·멈춤선), 예외 메시지 가림
+│  │  ├─ api.py                 다중회사 주요계정(fnlttMultiAcnt), 감사의견(accnutAdtorNmNdAdtOpinion) → 행 dataclass
+│  │  ├─ corpcode.py            고유번호(corpCode.xml ZIP, data/dart/, 7일마다)
+│  │  └─ classify.py            (5단계) 공시 제목 → 호재/악재/판단 보류 (config의 키워드 규칙)
 │  ├─ news/
 │  │  └─ naver.py               뉴스 검색(제목·링크·시각만), 일일 호출 카운터, 한도 접근 시 중단
 │  ├─ logic/                    순수 계산(입출력 없음, 테스트 중심)
 │  │  ├─ bars.py                계산용 봉 형식(Bar)
 │  │  ├─ universe.py            종목 종류 판정(보통주 / 우선주·스팩·ETF·ETN·리츠 등)
-│  │  ├─ finance_filter.py      재무 탈락 판정과 사유
+│  │  ├─ finance.py             재무 탈락 판정과 사유(호출 없는 순수 함수, 2.3)
 │  │  ├─ highs.py               M2, 근접·돌파, 고가 계단으로 N년·역사적 신고가
 │  │  ├─ golden_cross.py        5/20 이평, 최근 3일 교차, 장중 교차 임계가
 │  │  ├─ volume.py              20일 평균 2배 또는 거래대금 100억
@@ -75,7 +77,7 @@ Trading/
 │  │  ├─ intraday.py            09:00~15:30 루프(순위·풀 조회·공시·뉴스·수급·스냅샷)
 │  │  ├─ close.py               15:40 마감 저장
 │  │  ├─ nightly.py             20:30 일봉 추가, 지표 미리 계산, 후보 풀, 뉴스 삭제
-│  │  ├─ finance.py             DART 재무·감사의견 갱신(주 1회 + 정기공시 발견 시)
+│  │  ├─ finance.py             `job finance`: DART 재무·감사의견 수집 → 판정 → finance_screen·data/finance_report.csv
 │  │  ├─ indicators.py          저장된 봉으로 고가 계단·chart_stats 계산(백필·밤 작업 공통)
 │  │  ├─ themes.py              키움 테마 캐시 받기(`job themes`, ka90001+ka90002)
 │  │  ├─ backfill.py            최초 설치: 일봉 3년·월봉, 이어받기, fix_series 적용·base 값 유지(지난 3개월 '추정' 캘린더는 다음 단계)
@@ -99,11 +101,12 @@ Trading/
 │  ├─ check_kiwoom.py(거래대금 상위·테마), check_watch.py(ka10095 묶음), check_aftermarket.py, check_stock_info.py(ka10001)
 │  ├─ check_highs.py(저장된 일봉으로 2년·상장 이후 최고가), check_themes.py(테마 캐시·상위 30 중 테마 없는 종목), check_market.py(ka20001·ka10051), check_token_session.py(같은 앱키 토큰·WS 중복)
 │  ├─ check_watch.py(ka10095 배치 크기), check_investor.py(ka10051/10065/90005), check_ws.py(0B/0J 100개)
-│  └─ check_dart.py, check_naver.py      각각 상위 10개 출력 → 영웅문과 비교
+│  ├─ check_dart.py             DART 키·계정명 확인, 삼성전자·관리종목·사유별 탈락 예시 숫자(DART 사이트와 비교)
+│  └─ check_naver.py            상위 10개 출력 → 영웅문과 비교
 ├─ tests/
 │  ├─ fixtures/                 API별 가짜 응답 JSON(명세 예시 + 실제 응답 일부)
 │  ├─ test_parse.py, test_client.py(간격·재시도·kt 차단), test_highs.py, test_golden_cross.py
-│  ├─ test_themes.py, test_three_beat.py, test_finance_filter.py, test_classify.py
+│  ├─ test_themes.py, test_three_beat.py, test_finance.py, test_dart_client.py, test_jobs_finance.py, test_redact.py, test_classify.py
 │  └─ test_store.py, test_subscriptions.py, test_jobs_*.py(가짜 시계)
 ├─ docs/ spec.md, design.md
 └─ data/ (market.db, kiwoom.lock), logs/      ← git 제외
@@ -116,8 +119,8 @@ Trading/
 ### 2.1 기준 정보
 | 테이블 | 컬럼 | 키·비고 |
 | --- | --- | --- |
-| stocks | code, name, market(KOSPI/KOSDAQ/OTHER), market_code, kind(common/preferred/spac/etf/etn/reit/infra/fund/other), listed_dt, list_count, state, audit_info, order_warning, up_name, company_class, is_managed, updated_at | PK code. ka10099로 갱신. state·auditInfo에 '관리종목'이면 is_managed=1. 3박자·주도센터 대상은 kind=common(7장 4번 기준) |
-| corp_map | code, corp_code, corp_name, updated_at | PK code. DART corpCode.xml 월 1회 |
+| stocks | code, name, market(KOSPI/KOSDAQ/OTHER), market_code, kind(common/preferred/spac/etf/etn/reit/infra/fund/other), listed_dt, list_count, state, audit_info, order_warning, up_name, company_class, is_managed, updated_at, active | PK code. ka10099로 갱신(아침 `job stocks`). state·auditInfo에 '관리종목'이면 is_managed=1. 3박자·주도센터 대상은 kind=common이고 active=1(7장 4번 기준). active: 마지막 목록에 없으면 0(상장폐지 등, 목록이 1,000줄 미만인 비정상 응답이면 안 바꿈) |
+| corp_map | code, corp_code, corp_name, modify_date, updated_at | PK code. DART corpCode.xml(data/dart/corpCode.zip)을 주 1회(`dart.corp_code_refresh_days` 7일) 받아 stock_code 있는 회사만 통째로 바꿈 |
 | themes | theme_cd, name, stock_cnt, updated_dt | PK theme_cd. ka90001 |
 | theme_members | theme_cd, code, updated_dt | PK(theme_cd, code). 장 전 1회 캐시 |
 | my_theme_dict | id, code, theme_name, action(assign/exclude), memo, updated_at | 내 테마 사전. assign 줄의 theme_name들이 **내 테마 목록**. exclude = 그 키움 테마에서 뺌 |
@@ -162,12 +165,21 @@ Trading/
 - gc_recent_dt가 없고 어제 5일선 ≤ 20일선: P > gc_price이면 오늘 교차로 통과.
 - 화면 표시: gc_price가 0 이하(음수)이면 5일선이 이미 충분히 위에 있어 어떤 가격이어도 5일선 > 20일선이다. 경계 금액 대신 **'이미 위(어떤 가격이어도 5일선 > 20일선)'**로 보여 준다(`golden_cross.threshold_text`). 이때도 교차가 최근 3거래일 안에 없으면 골든크로스는 '아님'이다(예: 2026-12-04 지니언스 경계 −21,033원).
 
-### 2.3 재무
+### 2.3 재무 (4단계, 2026-12-08 구현)
 | 테이블 | 컬럼 | 키·비고 |
 | --- | --- | --- |
-| financials | code, bsns_year, revenue, op_income, net_income, total_equity, capital_stock, source(dart/kiwoom), fetched_at | PK(code, bsns_year). 연결 우선, 없으면 별도 |
-| audit_opinions | code, bsns_year, opinion, fetched_at | PK(code, bsns_year) |
-| finance_screen | trade_dt, code, passed, reasons(JSON: op_loss_2y/capital_impair/audit/managed) | PK(trade_dt, code) |
+| financials | code, bsns_year, reprt_code, period_end, rcept_no, fs_div_op, fs_div_bs, revenue, op_income, op_income_prev, net_income, total_equity, capital_stock, fetched_at | PK(code, bsns_year, reprt_code). 보고서 1건 = 1줄, 금액 원. 계정마다 연결(CFS) 우선, 없으면 별도(OFS); 자본총계·자본금은 같은 재무제표 한 벌에서. period_end = 당기 기말일(thstrm_dt). op_income_prev = 사업보고서의 전기 영업이익. 분기·반기 손익은 누적(thstrm_add_amount) |
+| audit_opinions | code, bsns_year, rcept_no, opinion_raw, opinion(적정/한정/부적정/의견거절/NULL), going_concern, auditor, fetched_at | PK(code, bsns_year). 사업보고서 당기 행만. rcept_no = 확인한 사업보고서 접수번호(자료 없음(013)이어도 기록해 매주 다시 부르지 않음) |
+| finance_screen | trade_dt, code, passed, status(pass/fail/unknown), reasons(JSON) | PK(trade_dt, code). trade_dt = 적용 거래일(장 운영일 15:30 전이면 오늘, 아니면 다음 거래일) |
+
+재무 탈락 판정(`logic/finance.py`, CLAUDE.md '재무 탈락'):
+- **영업손실 2년**: 가장 최근 사업보고서(11011) **하나**의 당기·전기 영업이익(같은 보고서의 재작성된 전기 값)이 둘 다 0 미만이면 탈락. '가장 최근'은 bsns_year가 아니라 **당기 기말일**(thstrm_dt)이 가장 늦은 사업보고서 → 결산월이 12월이 아닌 회사(3월·6월 결산)도 같은 규칙이고 company.json(acc_mt)을 부르지 않는다. 표시 연도는 12월 결산 '2025', 아니면 '2026.03'.
+- **자본잠식**: 사업·3분기·반기·1분기 보고서 중 자본총계·자본금이 있고 기말일이 가장 늦은 것. 잠식률 = 1 − 자본총계/자본금. 자본총계 < 자본금이고 잠식률 > `finance.capital_impair_min_ratio`(기본 0.0 = 조금이라도 잠식이면)이면 탈락. 자본총계 = 자본금은 통과, 자본총계 ≤ 0은 완전잠식.
+- **감사의견**: 최근 사업보고서의 당기 행(bsns_year 문자열에 '당기'). 여러 줄(연결·별도 등)이면 하나라도 비적정이면 탈락(의견거절 > 부적정 > 한정 순으로 표시). 문자열은 '부적정'·'거절'·'한정'·'적정' 포함 여부로 정규화, '-'·빈 값은 확인 불가. 강조사항(또는 특기사항)에 '계속기업'이 있으면 **탈락이 아니라 경고**(reasons.warnings = going_concern, CSV 열). 반기·분기 검토의견은 요청하지 않는다.
+- **관리종목**: stocks.is_managed.
+- **재무 확인 불가(통과)**: DART 고유번호 없음(외국기업 등), 사업보고서 없음(신규 상장), 영업이익 없음(금융업 등 계정 차이), 자본총계·자본금 없음, 감사의견 없음. 다른 사유로 탈락하면 탈락이 우선.
+- reasons JSON: `{"status","fails":[op_loss_2y|capital_impair|audit|managed],"unknown":[…],"warnings":[going_concern],"managed","annual":{bsns_year,rcept_no,period_end},"op_income":{"2025":…,"2024":…},"op_fs","capital":{equity,capital,ratio,report,reprt_code,rcept_no,period_end,fs},"audit":{year,opinion,raw,auditor,rcept_no}}`.
+- 화면: 주도센터 종목 표 배지 칸에 '재무✕'(빨강), 마우스를 올리면 사유 한 줄(예: `영업손실 2년(2025 −120억, 2024 −80억, 연결) · 자본잠식 12.0%(2026 3분기, …)`). 대장주가 탈락이면 카드에도 배지, 카드 툴팁에 사유(QLabel 안 span의 title은 보이지 않아서). 앱은 시작할 때 가장 최근 trade_dt의 판정을 읽는다.
 
 ### 2.4 장중·기록
 | 테이블 | 컬럼 | 키·비고 |
@@ -184,7 +196,7 @@ Trading/
 ### 2.5 운영
 | 테이블 | 컬럼 | 키·비고 |
 | --- | --- | --- |
-| api_usage | day, source(kiwoom/dart/naver), count | PK(day, source). 한도 확인과 상태줄 표시 |
+| api_usage | day, source(kiwoom/dart/naver), count | PK(day, source). 한도 확인과 상태줄 표시. DART는 보내기 전에 1 올리고 `dart.daily_limit × stop_ratio`(10,000)를 넘으면 멈춤(2026-12-08) |
 | job_runs | id, job, trade_dt, started_at, finished_at, status, message | 작업 성공·실패 기록(같은 날 중복 실행 방지) |
 | backfill_progress | code, daily_rows, monthly_rows, first_daily_dt, first_monthly_dt, done_at, error, attempts, updated_at | PK code. 종목별 백필 완료 기록. done_at이 있는 종목은 다시 실행할 때 건너뛴다(이어받기) |
 
@@ -204,7 +216,7 @@ Trading/
 1. 토큰 발급(au10001).
 2. 종목 목록 갱신: ka10099(코스피 0, 코스닥 10) → stocks, 관리종목 표시.
 3. 테마 캐시: ka90001(전체) → themes, ka90002 × 테마 수 → theme_members. 장중에는 다시 부르지 않는다.
-4. 재무 탈락 목록: financials·audit_opinions·stocks로 finance_screen 작성(DART는 부르지 않고 저장된 값만 씀. DART 갱신은 `job finance`).
+4. 재무 탈락 목록: financials·audit_opinions·stocks로 finance_screen 작성(DART는 부르지 않고 저장된 값만 씀. DART 갱신은 `job finance`). → 2026-12-08부터 auto morning의 ①②(`job stocks` → `job finance --screen-only`)가 한다.
 5. 밤 사이 공시 한 번 훑기: DART list.json(전 영업일 15:30 이후~지금) → disclosures, 분류.
 6. 오늘 후보 풀(candidate_pool) 확정, 재무 탈락 종목 제거.
 7. 화면 프로세스 자동 실행(작업 스케줄러, 08:40).
@@ -254,15 +266,26 @@ Trading/
 
 ### 밤 20:30 (`job daily`, 약 13분, 2026-12-07 구현)
 - 평일 20:10(`backfill.bar_complete_after`) 뒤: 보통주마다 ka10081 1쪽 → DB에 없는 날짜 봉만 추가(옛 봉은 지우거나 통째로 바꾸지 않음) → 받은 쪽 안에서 전날까지 ext 봉을 next_day로(base·regular는 그대로, 범위 밖은 보고) → 바뀐 종목 지표 다시 계산 → job_runs 기록.
-- 20:10 전에 돌리면 오늘 봉은 넣지 않는다. 이미 있는 날짜의 원래 종가가 close_ext와 다르면(수정주가 변화) 그 종목은 손대지 않고 `job backfill --codes … --redo` 목록으로. 일봉이 없는 새 상장은 '백필 필요'로. 끊기면 다시 실행(이미 목표일 봉이 있는 종목은 건너뜀, `--redo`). 월봉은 받지 않는다(월초에 지난달 월봉 다시 받기는 다음 단계).
+- 20:10 전에 돌리면 오늘 봉은 넣지 않는다. 이미 있는 날짜의 원래 종가가 close_ext와 다르면(수정주가 변화) 그 종목은 손대지 않고 `job backfill --codes … --redo` 목록으로. 일봉이 없는 종목(새 상장)은 끝에 `run_backfill(codes, refresh_list=False)`로 일봉 3년·월봉·고가 계단·chart_stats까지 받는다(한 번에 `backfill.new_listing_max` 50개, 종목당 키움 약 4회, 2026-12-08). 그 전에는 '백필 필요'로 출력만 했다. 끊기면 다시 실행(이미 목표일 봉이 있는 종목은 건너뜀, `--redo`). 월봉은 받지 않는다(월초에 지난달 월봉 다시 받기는 다음 단계).
 - 시간: 2,570회 × 약 0.3초 = 약 11~13분(12/7 regular-close 실측 2,584회 13.0분) + 지표 약 6초.
 - 아래 `job nightly`(ka10095 26회 방식)는 정규장 종가를 고치지 못해 쓰지 않는다(계획만 남김).
 - **실패 재시도(2026-12-08)**: 12/7 밤 시작 직후 1분 동안 네트워크 오류(ReadError)로 203종목이 빠졌다. 첫 바퀴가 끝나면 실패 종목을 10초 뒤 한 번 더 받고, 그래도 실패하면 '실패 종목 K개: 코드 이름 이유'를 출력한다(rc 2).
 
+### 재무 수집 (`job finance [--codes …] [--screen-only] [--full-audit]`, 2026-12-08 구현)
+- 대상: 보통주(active). ① corpCode(7일보다 오래됐을 때만) → corp_map ② 주요계정 100개씩 × `logic/finance.request_plan`(사업보고서 올해·작년·재작년 + 3분기·반기·1분기 올해·작년 = 9종; 1~3월에 12월 결산 회사의 직전 사업보고서가 재작년 bsns_year라서) ③ 감사의견: 처음(표가 빔)·`--full-audit`이면 전체, 그 뒤엔 최근 사업보고서 rcept_no가 audit_opinions.rcept_no와 다른 종목만 ④ 판정 → finance_screen, `data/finance_report.csv`(탈락 → 확인 불가 → 통과 순), 요약 출력.
+- `--screen-only`: DART 호출 없이 DB만으로 ④(아침 자동 실행). `--codes`: 그 종목만 다시 판정하고 같은 날 다른 종목 판정은 남김.
+- 하루 멈춤선(10,000)·status 020이면 받은 것까지로 판정하고 rc 2. 연속 5번 오류면 멈춤. 다시 실행하면 감사의견은 남은 종목만 받는다.
+- **첫 실행(2026-12-08 22:44, 2,570종목)**: DART 2,763회(corpCode 1 + 주요계정 26묶음 × 9 = 234 + 감사의견 2,528), **10.1분**, 실패 0. 주요계정 20,074건(사업보고서 2025 기준 약 2,530종목).
+  - 결과(적용 거래일 12/9): 통과 1,678 · **탈락 709** · 재무 확인 불가(통과) 183.
+  - 탈락 사유별(중복 포함): 영업손실 2년 626, 자본잠식 84, 감사의견 비적정 38, 관리종목 191. 그 사유 하나로만: 영업손실 475, 자본잠식 11, 감사의견 2, 관리종목 56.
+  - 확인 불가: 감사의견 없음 78(현대차·대한항공처럼 DART가 '-'로 줌, 4장), 영업이익 없음 61(금융업 등), 사업보고서 없음 42(신규 상장), 자본총계·자본금 없음 6. 계속기업 경고 13.
+  - check_dart.py 예시(DART 사이트와 비교용): 삼성전자 통과(2025 영업이익 43.6조·2024 32.7조, 연결), 다이나맥(000040) 관리종목 + 영업손실(−29억·−49억), 성창기업지주(000180) 영업손실(−69억·−73억), DKME(015590) 자본잠식 0.1%(2026 3분기 자본총계 1,333.9억 < 자본금 1,334.9억), 삼보산업(009620) 감사의견 한정(2025).
+- 이후 주간 실행: 약 235회 + 새 사업보고서 종목 수(평소 0~수십, 3~4월 최대 약 2,500), 1~10분.
+
 ### 매일 자동 실행 (`python -m goldkey auto morning|night`, 2026-12-08)
 - 맥은 launchd LaunchAgent(`deploy/macos/`, install.sh·uninstall.sh·README.md), 윈도우는 같은 명령을 작업 스케줄러에 등록할 예정.
-- **아침(평일 08:10)**: 장 운영일(주말·`market.holidays` 제외)이면 ① `job daily`(밤에 맥이 자고 있어 빠진 전날 봉) ② `job base-close`(rc 2 = 아직 오늘 기준가 없음이면 `auto.base_close_retry_min` 5분마다 `auto.base_close_until` 08:55까지; 못 하면 알림) ③ 주도센터 앱 `run --auto`로 프로세스를 바꿈(exec). 이미 앱이 켜져 있거나 15:30 뒤면 앱은 띄우지 않는다.
-- **밤(평일 20:30)**: 장 운영일이면 `job daily`.
+- **아침(평일 08:10)**: 장 운영일(주말·`market.holidays` 제외)이면 (2026-12-08 추가: ⓐ `job stocks` 종목 목록 ka10099 — 12/6 뒤로 한 번도 갱신되지 않았던 문제, 관리종목·새 상장 반영, 실패해도 알림만 내고 계속 ⓑ `job finance --screen-only` 재무 판정을 DB만으로 다시) ① `job daily`(밤에 맥이 자고 있어 빠진 전날 봉, 일봉 없는 새 종목 백필) ② `job base-close`(rc 2 = 아직 오늘 기준가 없음이면 `auto.base_close_retry_min` 5분마다 `auto.base_close_until` 08:55까지; 못 하면 알림) ③ 주도센터 앱 `run --auto`로 프로세스를 바꿈(exec). 이미 앱이 켜져 있거나 15:30 뒤면 앱은 띄우지 않는다.
+- **밤(평일 20:30)**: 장 운영일이면 `job daily`. **그 주 마지막 장 운영일**(다음 거래일이 다음 주: 보통 금요일, 금요일이 휴장이면 목요일)이면 이어서 `job finance`(DART 수집·판정, 주간 약 1~2분, 3~4월엔 감사의견이 많아 최대 약 15분). 정기공시를 보고 바로 다시 받는 것은 5단계.
 - `data/auto.lock`으로 아침·밤 작업이 겹치지 않게 한다(맥이 깨어날 때 놓친 작업이 한꺼번에 돌 수 있음, 뒤에 온 쪽이 `auto.lock_wait_min` 30분까지 기다림).
 - 실패(rc≠0, 예외)는 `platform_utils.notify`로 알린다. 로그는 `logs/auto-YYYYMMDD.log`와 `logs/launchd-*.log`.
 - **잠들지 않게**: plist가 `caffeinate -d -i -s`(아침, 앱이 떠 있는 동안 화면까지) / `-i -s`(밤)로 감싼다. 앱은 같은 프로세스라 앱이 끝나면 caffeinate도 끝난다. plist `WorkingDirectory`는 프로젝트 폴더(.env·상대 경로).
@@ -279,7 +302,7 @@ Trading/
    - **7단계 메모(조건검색)**: ka10171(CNSRLST)·ka10173(CNSRREQ)은 앱의 `RealtimeClient` 연결 하나에 함께 실어 보낸다. 조건검색용 WebSocket을 따로 열지 않는다(같은 앱키 두 번째 LOGIN은 앞 연결을 끊음, 0장). 다시 접속할 때 0J·0B 구독과 함께 조건검색 등록도 복원한다.
    - 풀 안 차트① 정렬과 구독 우선순위의 차트① 부분은 `highs.sort_key`를 쓴다(역사적 > N년 > 근접, 같은 등급이면 오늘 돌파 > 돌파 유지 > 근접).
 5. 뉴스 21일 지난 것 삭제, 3년 넘은 일봉 삭제, VACUUM은 주 1회.
-6. 재무 갱신(`job finance`): 주 1회(일요일) 또는 장중 정기공시(사업·반기·분기보고서, 감사보고서) 발견 종목만.
+6. 재무 갱신(`job finance`): 주 1회(그 주 마지막 장 운영일 밤, auto night) + (5단계) 장중 정기공시(사업·반기·분기보고서, 감사보고서) 발견 종목만.
 
 ### 최초 설치 (`job backfill`, 1회, 약 40분)
 ka10099 → 보통주(약 2,570종목)마다 ka10081(3년) + ka10083(상장 이후) → 고가 계단·chart_stats 계산을 종목별 한 트랜잭션으로 저장 → (다음 단계) 오늘 테마 구성으로 지난 3개월 날짜별 테마 순위를 거꾸로 계산해 is_estimated=1로 저장 → DART 재무·감사의견 첫 수집.
@@ -317,7 +340,20 @@ ka10099 → 보통주(약 2,570종목)마다 ka10081(3년) + ka10083(상장 이�
 kt로 시작하는 주문 API는 허용 목록에 없고 client가 차단한다.
 
 DART(OpenAPI)·네이버는 키움이 아니므로 별도로 정리:
-- DART: `list.json`(공시검색: bgn_de, end_de, page_no, page_count=100, sort=date), `fnlttMultiAcnt.json`(다중회사 주요계정: corp_code 최대 100개, bsns_year, reprt_code=11011), `accnutAdtorNmNdAdtOpinion.json`(감사의견), `corpCode.xml`(고유번호).
+- DART: `list.json`(공시검색: bgn_de, end_de, page_no, page_count=100, sort=date, 5단계).
+
+### DART OpenAPI (opendart.fss.or.kr 공식 개발가이드 2026-12-08 확인 + 실제 응답)
+공통: `https://opendart.fss.or.kr/api/<이름>`, GET, UTF-8. 입력 `crtfc_key`(인증키 40자, 필수, **URL 쿼리에 들어가므로 가림 필수**). JSON 응답은 `status`·`message`·`list`.
+
+| API | 입력값(우리가 넣을 값) | 응답 필드(쓰는 것) | 쓰는 곳 |
+| --- | --- | --- | --- |
+| corpCode.xml(고유번호, DS001) | crtfc_key만 | **ZIP 파일**(안에 CORPCODE.xml). `<list>`마다 corp_code(8자리), corp_name, corp_eng_name, stock_code(6자리, 상장사만), modify_date(YYYYMMDD) | corp_map, 7일마다 |
+| fnlttMultiAcnt.json(다중회사 주요계정, DS003) | corp_code(쉼표로 **최대 100개**, 넘으면 021), bsns_year(4자리, **2015년 이후**), reprt_code(11013 1분기 / 11012 반기 / 11014 3분기 / 11011 사업) | rcept_no, bsns_year, stock_code, reprt_code, account_nm, fs_div(CFS 연결 / OFS 별도), sj_div(BS / IS), thstrm_nm, thstrm_dt('2025.12.31 현재' / '2025.01.01 ~ 2025.12.31'), thstrm_amount, thstrm_add_amount(누적), frmtrm_amount(전기), bfefrmtrm_amount(전전기, 사업보고서만), ord, currency. **corp_code는 응답에 없어 stock_code로 잇는다.** | financials |
+| accnutAdtorNmNdAdtOpinion.json(회계감사인의 명칭 및 감사의견, DS002 apiId 2020009) | corp_code(**1개**), bsns_year, reprt_code=11011 | rcept_no, corp_cls(Y/K/N/E), corp_code, corp_name, bsns_year(**'제57기 \n(당기)'처럼 당기·전기·전전기 구분 문자열**), adtor, adt_opinion, adt_reprt_spcmnt_matter(2019-12-08까지), emphs_matter(강조사항, 2019-12-09부터), core_adt_matter, stlm_dt | audit_opinions |
+
+- **실제 응답(2026-12-08, 삼성전자 2025 사업보고서·2026 3분기, check_dart.py)**: account_nm은 유동자산·비유동자산·자산총계·유동부채·비유동부채·부채총계·**자본금**·이익잉여금·**자본총계**·**매출액**·**영업이익**·법인세차감전 순이익·**당기순이익(손실)**·총포괄손익(CFS·OFS 각 한 벌). 당기순이익은 이름 뒤에 '(손실)'이 붙어 앞부분으로 찾는다. 금액은 '43,601,051,000,000' 같은 쉼표 문자열(원). 감사의견 응답은 당기·전기·전전기가 각각 2줄씩 같은 값으로 왔다(연결·별도 구분 필드는 없음), adt_opinion '적정의견', emphs_matter '해당사항 없음'. **현대차(005380)·대한항공(003490) 2025 사업보고서는 status 000인데 6줄 모두 bsns_year '-', adtor '-', adt_opinion null**로 왔다(DART가 그 보고서의 감사의견 표를 정형화하지 못한 경우로 보임) → '감사의견 없음'(재무 확인 불가, 통과)으로 둔다.
+- **상태 코드**: 000 정상, 010 등록되지 않은 키, 011 사용할 수 없는 키, 012 접근할 수 없는 IP, 013 조회된 데이터 없음, 014 파일 없음, 020 요청 제한 초과, 021 회사 수 초과(최대 100건), 100 필드 값 부적절, 101 부적절한 접근, 800 시스템 점검, 900 정의되지 않은 오류, 901 개인정보 보유기간 만료 키. → client: 013은 빈 결과, 020은 바로 멈춤, 010/011/012/901은 인증 오류, 800/900·HTTP 5xx·연결 오류는 2초 쉬고 최대 3번 다시.
+- **호출 제한**: 가이드에는 status 020 설명의 "일반적으로는 20,000건 이상의 요청에 대하여 이 에러 메시지가 발생" 한 줄뿐이다(하루 기준인지·분당 제한·다중회사 1회가 몇 건인지는 적혀 있지 않음, FAQ '오픈API 이용한도' 본문은 자동으로 열리지 않아 확인 못 함). 그래서 0.2초 간격(분당 최대 300)으로 부르고, 하루 수를 api_usage에 세어 10,000(절반)에서 멈춘다.
 - 네이버: `/v1/search/news.json`(query=종목명, display=10, sort=date).
 
 ## 5. 호출 수 계산
@@ -348,8 +384,8 @@ DART(OpenAPI)·네이버는 키움이 아니므로 별도로 정리:
 | --- | --- |
 | list.json 장중 1분 | 391 (+ 1분에 100건 넘는 경우 다음 쪽) |
 | 장 전 밤사이 훑기 | 1~5 |
-| 재무 주 1회(fnlttMultiAcnt 100개씩 × 2개 연도) | 약 52 (해당 날만) |
-| 감사의견(연 1회 전체 2,600, 평소엔 정기공시 낸 종목만) | 평소 수십, 3~4월 하루 최대 2,600 |
+| 재무 주 1회(fnlttMultiAcnt 100개씩 × 9종: 사업보고서 올해·작년·재작년 + 3분기·반기·1분기 올해·작년) + corpCode 1 | 약 235 (해당 날만) |
+| 감사의견(회사 1개씩. 처음엔 전체 약 2,500, 그 뒤엔 최근 사업보고서 rcept_no가 바뀐 종목만) | 평소 0~수십, 3~4월 주간 실행에 최대 약 2,500 |
 | 합계 | **평소 약 450, 가장 많은 날 약 3,100 → 한도의 16% 이하** |
 
 ### 네이버 뉴스 (하루 25,000회)
@@ -379,10 +415,12 @@ ui: {always_on_top: true, alerts: true, sound: true, show_three_beat_badge: fals
 # kiwoom에 추가: auth_error_codes: [8005, 8031, 8103], ws_ping_timeout_sec: 90, ws_backoff_max_sec: 30
 # schedule에 추가: premarket_open "08:00", rank_start "09:01", watch_until "09:30", close_grace_sec 60, closed_poll_min 5, ui_batch_ms 200
 three_beat: {m2_days: 490, near_ratio: 0.95, min_history_days: 490, recent_break_days: 10, gc_short: 5, gc_long: 20, gc_within: 3, vol_mult: 2.0, vol_avg_days: 20, value_min_krw: 10000000000, list_threshold: 20}
-finance: {loss_years: 2, exclude_capital_impair: true, exclude_bad_audit: true, exclude_managed: true}
 pool: {max: 400, m2_ratio: 0.85, gc_gap: 1.10, recent_theme_days: 5}
 news: {daily_limit: 25000, stop_at: 23000, max_targets: 150, keep_days: 21, use_for_score: false}  # 약관 확인 전까지 재료 판정은 DART만
-dart: {daily_limit: 20000}
+dart: {base_url: "https://opendart.fss.or.kr/api", min_interval_sec: 0.2, retry_sleep_sec: 2, retry_max: 3, timeout_sec: 20,
+       daily_limit: 20000, stop_ratio: 0.5, corp_code_refresh_days: 7, multi_batch: 100}   # 하루 10,000회에서 멈춤
+finance: {capital_impair_min_ratio: 0.0}   # 잠식률이 이 값보다 크면 탈락(0.0 = 조금이라도 잠식이면, 0.5로 바꿀 수 있음)
+backfill에 추가: new_listing_max 50   # job daily가 일봉 없는 새 종목을 한 번에 백필하는 수
 materials: {good: [...], bad: [...], hold: [...]}   # spec 3장 분류 키워드
 ```
 
