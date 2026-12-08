@@ -177,7 +177,8 @@ async def _collect(dart: DartClient, store: Store, cfg: Config, targets: list[st
 REPORT_COLUMNS = ["code", "name", "market", "status", "passed", "fails", "unknown", "warnings",
                   "op_year1", "op_income1", "op_year0", "op_income0", "op_fs", "annual_rcept_no",
                   "cap_report", "cap_period_end", "total_equity", "capital_stock", "impair_ratio", "cap_fs",
-                  "audit_year", "audit_opinion", "audit_raw", "going_concern", "managed", "reason_text"]
+                  "turnaround", "interim_report", "interim_period_end", "interim_op_income_cum", "interim_fs",
+                  "audit_year", "audit_opinion", "audit_raw", "going_concern", "note", "managed", "reason_text"]
 
 
 def report_row(sc: fin.Screen, name: str, market: str) -> dict:
@@ -185,6 +186,7 @@ def report_row(sc: fin.Screen, name: str, market: str) -> dict:
     ops = list((r.get("op_income") or {}).items())
     cap = r.get("capital") or {}
     au = r.get("audit") or {}
+    it = r.get("interim") or {}
     return {
         "code": sc.code, "name": name, "market": market, "status": sc.status, "passed": int(sc.passed),
         "fails": ";".join(fin.FAIL_LABEL[f] for f in sc.fails),
@@ -196,8 +198,11 @@ def report_row(sc: fin.Screen, name: str, market: str) -> dict:
         "cap_report": cap.get("report", ""), "cap_period_end": cap.get("period_end") or "",
         "total_equity": cap.get("equity", ""), "capital_stock": cap.get("capital", ""),
         "impair_ratio": cap.get("ratio", ""), "cap_fs": cap.get("fs") or "",
+        "turnaround": int("turnaround" in sc.warnings), "interim_report": it.get("report", ""),
+        "interim_period_end": it.get("period_end") or "", "interim_op_income_cum": it.get("op_income_cum", ""),
+        "interim_fs": it.get("fs") or "",
         "audit_year": au.get("year", ""), "audit_opinion": au.get("opinion") or "", "audit_raw": au.get("raw", ""),
-        "going_concern": int("going_concern" in sc.warnings), "managed": int(bool(r.get("managed"))),
+        "going_concern": int("going_concern" in sc.warnings), "note": r.get("note", ""), "managed": int(bool(r.get("managed"))),
         "reason_text": fin.reason_text(r),
     }
 
@@ -227,6 +232,8 @@ def summary_lines(res: FinanceResult) -> list[str]:
                                                   for k in fin.FAIL_LABEL if only.get(k)) or "-"))
     lines.append("  확인 불가 이유별: " + (", ".join(f"{fin.UNKNOWN_LABEL.get(k, k)} {v}"
                                                for k, v in unknowns.most_common()) or "-"))
-    if warns:
-        lines.append(f"  경고: 계속기업 불확실성 {warns.get('going_concern', 0)}")
+    ta = [s for s in res.screens if "turnaround" in s.warnings]
+    lines.append(f"  흑자전환(영업손실 2년이지만 올해 누적 흑자, 탈락에서 뺌) {len(ta)} · 그중 지금 통과 "
+                 f"{sum(s.passed for s in ta)} · 경고: 계속기업 불확실성 {warns.get('going_concern', 0)}")
+    lines.append(f"  감사의견 자료 없음(통과 처리, note) {sum(s.evidence.get('note') == fin.NOTE_NO_AUDIT for s in res.screens)}")
     return lines

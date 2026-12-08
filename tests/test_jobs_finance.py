@@ -111,7 +111,8 @@ async def test_collect_and_screen(store, tmp_path):
     assert "자본잠식 20.0%" in store.finance_fail_texts()["000003"]
     rows = list(csv.DictReader((tmp_path / "r.csv").open(encoding="utf-8-sig")))
     assert rows[0].keys() >= {"code", "status", "fails", "op_income1", "impair_ratio", "audit_opinion",
-                              "going_concern", "reason_text"}
+                              "going_concern", "reason_text", "turnaround", "interim_report", "interim_period_end",
+                              "interim_op_income_cum", "interim_fs", "note"}
     r2 = next(r for r in rows if r["code"] == "000002")
     assert r2["going_concern"] == "1" and r2["managed"] == "1"
     lines = job.summary_lines(res)
@@ -133,7 +134,8 @@ async def test_no_audit_data_not_refetched(store, tmp_path):
     srv.audits.pop("C0000003")                  # 013
     async with dart_for(srv) as d:
         res = await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=QUIET)
-    assert {s.code: s for s in res.screens}["000003"].unknowns == ("no_audit",)
+    sc3 = {s.code: s for s in res.screens}["000003"]
+    assert sc3.unknowns == () and sc3.reasons()["audit"] is None and sc3.reasons()["note"] == "감사의견 자료 없음"
     srv2 = make_server()
     async with dart_for(srv2) as d:
         await job.run_finance(d, store, Config(), now=NOW, dart_dir=tmp_path, report_path=None, progress=QUIET)

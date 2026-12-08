@@ -205,3 +205,60 @@ def test_reason_text():
     t = fin.reason_text(sc.reasons())
     assert "영업손실 2년(2025 −120억, 2024 −80억, 연결)" in t
     assert "자본잠식 20.0%" in t and "감사의견 한정(2025)" in t and "관리종목" in t
+
+
+# ---------------------------------------------------------------- 흑자전환
+def q(reprt, end, op, year="2026", fs="CFS"):
+    return FinReport("000001", year, reprt, end, f"R{reprt}{end}", fs_div_op=fs, op_income=op)
+
+
+def test_turnaround_removes_op_loss_fail():
+    reps = [annual(op=-5, prev=-7), q(Q1, date(2026, 3, 31), -1), q(HALF, date(2026, 6, 30), 2),
+            q(Q3, date(2026, 9, 30), 489_645_000_000)]
+    sc = fin.screen("000001", reps, [ok_audit()], managed=False, has_corp=True)
+    assert sc.status == "pass" and sc.warnings == ("turnaround",) and "op_loss_2y" not in sc.fails
+    it = sc.reasons()["interim"]
+    assert it == {"report": "2026 3분기", "reprt_code": Q3, "rcept_no": f"R{Q3}2026-09-30",
+                  "period_end": "2026-09-30", "op_income_cum": 489_645_000_000, "fs": "CFS"}
+
+
+def test_latest_interim_still_loss_keeps_fail():
+    reps = [annual(op=-5, prev=-7), q(HALF, date(2026, 6, 30), 10), q(Q3, date(2026, 9, 30), -3)]
+    sc = fin.screen("000001", reps, [ok_audit()], managed=False, has_corp=True)
+    assert sc.fails == ("op_loss_2y",) and sc.warnings == ()
+    assert sc.reasons()["interim"]["op_income_cum"] == -3
+
+
+def test_interim_before_annual_end_ignored():
+    """사업보고서 기말일(2025-12-31) 전 분기(2025 3분기 흑자)는 흑자전환 근거가 아님."""
+    reps = [annual(op=-5, prev=-7), q(Q3, date(2025, 9, 30), 100, year="2025")]
+    sc = fin.screen("000001", reps, [ok_audit()], managed=False, has_corp=True)
+    assert sc.fails == ("op_loss_2y",) and "interim" not in sc.evidence
+
+
+def test_turnaround_with_other_fail_still_fails():
+    reps = [annual(op=-5, prev=-7, eq=100, cap=500), q(Q3, date(2026, 9, 30), 50)]
+    sc = fin.screen("000001", reps, [ok_audit()], managed=False, has_corp=True)
+    assert sc.fails == ("capital_impair",) and sc.warnings == ("turnaround",)
+    assert "흑자전환(2026 3분기 누적" in fin.reason_text(sc.reasons())
+
+
+# ---------------------------------------------------------------- 감사의견 자료 없음
+def test_audit_dash_rows_recorded_as_no_data():
+    rows = [arow("-", None or "-") for _ in range(6)]
+    a = fin.combine_audit("000001", "2025", rows)
+    assert a is not None and a.opinion is None and a.opinion_raw == "-"
+
+
+def test_no_audit_data_passes_with_note():
+    au = AuditOpinion("000001", "2025", "R1", "-", None)
+    sc = fin.screen("000001", [annual()], [au], managed=False, has_corp=True)
+    assert sc.status == "pass" and sc.unknowns == ()
+    r = sc.reasons()
+    assert r["audit"] is None and r["note"] == "감사의견 자료 없음"
+
+
+def test_no_audit_data_does_not_hide_other_fail():
+    au = AuditOpinion("000001", "2025", "R1", "", None)
+    sc = fin.screen("000001", [annual()], [au], managed=True, has_corp=True)
+    assert sc.fails == ("managed",) and sc.reasons()["note"] == "감사의견 자료 없음"

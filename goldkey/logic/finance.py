@@ -6,6 +6,10 @@
   잠식률 = 1 − 자본총계/자본금 > capital_impair_min_ratio 이고 자본총계 < 자본금.
 - 감사의견: 최근 사업보고서의 당기 감사의견이 적정이 아니면(한정·부적정·의견거절). 여러 줄이면 하나라도 비적정이면.
   강조사항의 '계속기업'은 탈락이 아니라 경고(going_concern).
+- 흑자전환: 영업손실 2년이어도 그 사업보고서 기말일 뒤 가장 최근 분기·반기 보고서의 올해 누적 영업이익이 0보다 크면
+  탈락이 아니라 경고(turnaround).
+- 감사의견 자료 없음: 받았는데 당기 의견이 없거나 '-'(현대차·대한항공 등)면 확인 불가로 세지 않고 audit: null,
+  note '감사의견 자료 없음'. 비적정 의견은 관리종목·매매정지로 이어져 관리종목 검사가 대신 거른다.
 - 관리종목: stocks.is_managed.
 - 계정은 연결(CFS) 우선, 없으면 별도(OFS).
 - 자료가 없거나 모자라면 탈락시키지 않고 status=unknown('재무 확인 불가')으로 통과.
@@ -32,6 +36,8 @@ FAIL_LABEL = {"op_loss_2y": "영업손실 2년", "capital_impair": "자본잠식
 UNKNOWN_LABEL = {"no_corp_code": "DART 고유번호 없음(외국기업 등)", "no_annual": "사업보고서 없음",
                  "no_op_income": "영업이익 없음", "no_capital": "자본총계·자본금 없음",
                  "no_audit": "감사의견 없음"}
+NOTE_NO_AUDIT = "감사의견 자료 없음"
+WARN_LABEL = {"going_concern": "계속기업 불확실성", "turnaround": "흑자전환"}
 BAD_OPINIONS = ("의견거절", "부적정", "한정")     # 앞쪽이 더 나쁨
 
 
@@ -217,6 +223,10 @@ def combine_audit(code: str, bsns_year: str, rows: Sequence[AuditRow]) -> AuditO
     """당기 행만 본다. 여러 줄(연결·별도 등)이면 하나라도 비적정이면 그 의견(가장 나쁜 것)."""
     cur = [r for r in rows if "당기" in re.sub(r"\s", "", r.bsns_year)]
     if not cur:
+        if rows and all(normalize_opinion(r.adt_opinion) is None for r in rows):
+            # 줄은 왔는데 모두 '-'(2026-12-08 현대차·대한항공): 자료 없음으로 기록(원문 '-')
+            return AuditOpinion(code=code, bsns_year=bsns_year, rcept_no=rows[0].rcept_no or None,
+                                opinion_raw="-", opinion=None)
         return None
     ops = [normalize_opinion(r.adt_opinion) for r in cur]
     bad = [o for o in BAD_OPINIONS if o in ops]
@@ -265,6 +275,14 @@ def latest_balance(reports: Iterable[FinReport]) -> FinReport | None:
     return max(ok, key=lambda r: (r.sort_end, rank.get(r.reprt_code, -1)), default=None)
 
 
+def latest_interim_after(reports: Iterable[FinReport], after: date) -> FinReport | None:
+    """after(사업보고서 기말일) 뒤에 기말이 있는 분기·반기 보고서 중 영업이익이 있는 가장 최근 것."""
+    rank = {Q3: 2, HALF: 1, Q1: 0}
+    ok = [r for r in reports if r.reprt_code != ANNUAL and r.period_end and r.period_end > after
+          and r.op_income is not None]
+    return max(ok, key=lambda r: (r.sort_end, rank.get(r.reprt_code, -1)), default=None)
+
+
 def year_label(d: date | None, fallback: str) -> str:
     """12월 결산은 '2025', 아니면 '2026.03'."""
     if d is None:
@@ -298,7 +316,15 @@ def screen(code: str, reports: Sequence[FinReport], audits: Sequence[AuditOpinio
         if annual.op_income is None or annual.op_income_prev is None:
             unknowns.append("no_op_income")
         elif annual.op_income < 0 and annual.op_income_prev < 0:
-            fails.append("op_loss_2y")
+            q = latest_interim_after(reports, annual.sort_end)
+            if q is not None:
+                ev["interim"] = {"report": q.label, "reprt_code": q.reprt_code, "rcept_no": q.rcept_no,
+                                 "period_end": q.period_end.isoformat() if q.period_end else None,
+                                 "op_income_cum": q.op_income, "fs": q.fs_div_op}
+            if q is not None and q.op_income > 0:
+                warnings.append("turnaround")      # 올해 누적 흑자: 탈락에서 뺌
+            else:
+                fails.append("op_loss_2y")
 
     bal = latest_balance(reports)
     if bal is None or not bal.capital_stock or bal.capital_stock <= 0:
@@ -314,10 +340,11 @@ def screen(code: str, reports: Sequence[FinReport], audits: Sequence[AuditOpinio
 
     if annual is not None:
         au = next((a for a in audits if a.bsns_year == annual.bsns_year), None)
-        if au is None or au.opinion is None:
-            unknowns.append("no_audit")
-            if au is not None:
-                ev["audit"] = {"year": au.bsns_year, "opinion": None, "raw": au.opinion_raw}
+        if au is None:
+            unknowns.append("no_audit")          # 아직 받지 않음
+        elif au.opinion is None:
+            ev["audit"] = None                   # 받았지만 자료 없음('-' 또는 013): 확인 불가로 세지 않음
+            ev["note"] = NOTE_NO_AUDIT
         else:
             ev["audit"] = {"year": au.bsns_year, "opinion": au.opinion, "raw": au.opinion_raw,
                            "auditor": au.auditor, "rcept_no": au.rcept_no}
@@ -364,4 +391,7 @@ def reason_text(reasons: dict) -> str:
         parts.append("관리종목")
     if "going_concern" in (reasons.get("warnings") or []):
         parts.append("계속기업 불확실성(경고)")
+    if "turnaround" in (reasons.get("warnings") or []):
+        it = reasons.get("interim") or {}
+        parts.append(f"흑자전환({it.get('report', '')} 누적 {_eok(it.get('op_income_cum'))}, 영업손실 2년 제외)")
     return " · ".join(parts)
