@@ -81,6 +81,7 @@ class MarketService:
         self.rules: list[MyThemeRule] = []
         self.links: dict[str, tuple[str, str | None]] = {}
         self.kki: dict[str, date] = {}
+        self.fin_fail: dict[str, str] = {}
         self.data_src, self.data_src_day = "rank", None
         self.close_src = ""
         self._snap_cache: tuple[date, dict | None] | None = None
@@ -122,7 +123,7 @@ class MarketService:
                               for f in snap["flows"])
         return Snapshot(
             board=self.board, session=s, indices=indices, flows=flows,
-            kki=self.kki, gaps=gaps, updated_at=self.updated_at, realtime=self.rt_status,
+            kki=self.kki, fin_fail=self.fin_fail, gaps=gaps, updated_at=self.updated_at, realtime=self.rt_status,
             realtime_msg=self.rt_msg, theme_cache_dt=self.store.themes_updated(), notice=self.notice,
             theme_names=self.theme_names, stock_themes=self.stock_themes,
             kki_rule=kki_rule(self.cfg.leader), data_src=self.data_src, data_src_day=self.data_src_day,
@@ -161,6 +162,7 @@ class MarketService:
         self.stock_themes = self.store.stock_themes()
         self.theme_names = self.store.theme_names()
         self.kki = self.store.kki_map()
+        self.fin_fail = self.store.finance_fail_texts()
         self.reload_rules()
 
     def reload_rules(self) -> None:

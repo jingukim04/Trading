@@ -230,3 +230,21 @@ def test_auto_quit_only_auto_started_after_snapshot(app, tmp_path):
     late = MainWindow(cfg, ui_state_path=tmp_path / "ui3.json", start_worker=False, auto_quit=time(16, 0),
                       started_at=datetime(2026, 12, 10, 8, 15, tzinfo=KST))
     assert late.check_auto_quit(datetime(2026, 12, 10, 16, 31, tzinfo=KST))      # 스냅샷 없어도 30분 지나면 닫음
+
+
+def test_finance_fail_badge_and_tooltip(app, tmp_path):
+    from dataclasses import replace
+
+    from goldkey.ui.main_window import MainWindow
+    cfg = Config(kiwoom=KiwoomConfig(), db_path=tmp_path / "m.db")
+    w = MainWindow(cfg, ui_state_path=tmp_path / "ui.json", start_worker=False)
+    why = "영업손실 2년(2025 −120억, 2024 −80억, 연결)"
+    w.on_snapshot(replace(snapshot(), fin_fail={"000000": why}))
+    row = w.table.codes.index("000000")
+    item = w.table.item(row, 5)
+    assert "재무✕" in item.text() and why in item.toolTip()
+    card = w.cards.cards["T1"]
+    assert "재무✕" in card.body.text() and why in card.toolTip()     # 대장(000000)이 재무 탈락
+    other = w.table.codes.index("000002")
+    assert "재무✕" not in w.table.item(other, 5).text()
+    w.close()

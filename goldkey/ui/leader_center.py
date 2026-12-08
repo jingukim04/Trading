@@ -25,6 +25,8 @@ from goldkey.logic.themes import Member, ThemeCard, key_name
 from goldkey.ui.widgets import LEAD, color_for, eok, muted, pct, won
 
 UNTHEMED_KEY = "__unthemed__"
+FIN_BADGE = "재무✕"
+BADGE_COLOR = {"끼": "#ef6c00", FIN_BADGE: "#c62828"}
 
 
 def badge_html(text: str, color: str, tip: str = "") -> str:
@@ -41,6 +43,9 @@ def member_badges(m: Member, snap: Snapshot, show_three_beat: bool) -> list[tupl
     g = snap.gaps.get(m.quote.code)
     if g and g.watching:
         out.append(("갭", f"갭 관찰: 시가 {g.rate:+.1f}% 출발, 장 시작 후 1시간"))
+    why = snap.fin_fail.get(m.quote.code)
+    if why is not None:
+        out.append((FIN_BADGE, f"재무 탈락: {why}" if why else "재무 탈락"))
     # 3박자 배지(show_three_beat)는 7단계에서 3박자 결과가 생기면 붙인다. 그 전에는 항상 숨김.
     return out
 
@@ -128,8 +133,11 @@ class CardWidget(QFrame):
         self.title.setText(f"{tag}<b style='font-size:14px'>{name}</b>")
         if members:
             ld = members[0]
-            bds = " ".join(badge_html(b, "#ef6c00" if b == "끼" else "#6a1b9a", tip)
-                           for b, tip in member_badges(ld, snap, show_three_beat))
+            lb = member_badges(ld, snap, show_three_beat)
+            bds = " ".join(badge_html(b, BADGE_COLOR.get(b, "#6a1b9a"), tip) for b, tip in lb)
+            fin_tip = next((tip for b, tip in lb if b == FIN_BADGE), "")
+            if fin_tip:      # QLabel 안 span의 title은 마우스를 올려도 안 보여서 카드 툴팁에 한 줄 더함
+                self.setToolTip("\n".join(t for t in (self.toolTip(), f"대장 {ld.quote.name} {fin_tip}") if t))
             up = f" · +5%↑ {card.up_strong}" if card else ""
             self.body.setText(
                 f"{len(members)}종목 · 합산 {eok(value)}{up}<br>대장 <b>{ld.quote.name}</b> "
@@ -206,7 +214,9 @@ class MemberTable(QTableWidget):
         for r, m in enumerate(members):
             q = m.quote
             g = snap.gaps.get(q.code)
-            badges = [b for b, _ in member_badges(m, snap, show_three_beat)]
+            mb = member_badges(m, snap, show_three_beat)
+            badges = [b for b, _ in mb]
+            tips = [t for _, t in mb]
             if g and not g.watching:
                 badges.append(f"갭 {g.rate:+.1f}% 출발")
             themes = [key_name(k, snap.theme_names) for k in m.theme_keys]
@@ -221,6 +231,10 @@ class MemberTable(QTableWidget):
                     it.setForeground(QColor(color_for(q.change_rate)))
                 if c == 5 and g and not g.watching and len(badges) == 1:
                     it.setForeground(QColor(muted()))
+                if c == 5 and tips:
+                    it.setToolTip("\n".join(tips))          # 재무✕ 사유 등
+                    if FIN_BADGE in badges:
+                        it.setForeground(QColor(BADGE_COLOR[FIN_BADGE]))
                 self.setItem(r, c, it)
 
 

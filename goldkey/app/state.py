@@ -33,6 +33,7 @@ class Snapshot:
     indices: tuple[IndexView, ...] = ()
     flows: tuple[FlowView, ...] = ()
     kki: dict[str, date] = field(default_factory=dict)
+    fin_fail: dict[str, str] = field(default_factory=dict)   # 재무 탈락 종목 → 사유 한 줄(finance_screen 최근 판정)
     gaps: dict[str, Gap] = field(default_factory=dict)
     updated_at: datetime | None = None          # 마지막으로 값이 바뀐 시각(REST 또는 실시간)
     realtime: str = "off"                       # off / connecting / connected / reconnecting
