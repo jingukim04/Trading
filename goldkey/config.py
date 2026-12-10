@@ -149,6 +149,76 @@ class FinanceConfig:
     capital_impair_min_ratio: float = 0.0   # 잠식률(1 − 자본총계/자본금)이 이 값보다 크면 탈락. 0.0 = 조금이라도 잠식이면
 
 
+def _default_rules() -> tuple:
+    from goldkey.logic.material import DEFAULT_RULES
+    return DEFAULT_RULES
+
+
+@dataclass(frozen=True)
+class MaterialConfig:
+    """재료: DART 공시 수집·분류·판정(logic/material.py, dart/disclosure.py)."""
+    poll_sec: int = 60                       # 앱이 켜져 있는 동안 오늘 공시를 다시 받는 간격
+    corp_cls: tuple[str, ...] = ("Y", "K")   # 유가·코스닥(list.json corp_cls는 한 번에 한 값)
+    max_pages_live: int = 5                  # 60초 조회에서 새 건수를 찾으려 넘기는 최대 쪽 수(한 쪽 100건)
+    max_pages_all: int = 30                  # 앱 시작·밤 수집의 최대 쪽 수(시장별)
+    use_news: bool = False                   # 뉴스 1건 이상도 재료로 셀지(네이버 약관 확인 전 false)
+    rules: tuple = field(default_factory=_default_rules)
+
+
+@dataclass(frozen=True)
+class NewsConfig:
+    """네이버 뉴스 검색(news/naver.py). 키는 .env NAVER_CLIENT_ID·NAVER_CLIENT_SECRET."""
+    provider: str = "apihub"                 # apihub(NAVER Cloud API HUB) / developers(네이버 개발자센터)
+    min_interval_sec: float = 0.2
+    retry_sleep_sec: float = 2.0
+    retry_max: int = 3
+    timeout_sec: float = 10.0
+    poll_min: int = 5                        # 주도센터에 보이는 종목을 다시 검색하는 간격
+    cache_min: int = 5                       # 같은 종목을 이 시간 안에 다시 검색하지 않음
+    max_targets: int = 60                    # 5분 검색 대상 상한(대장주 + 주도 테마 구성)
+    display: int = 20                        # 한 번에 받는 기사 수(1~100)
+    stop_at: int = 23000                     # 하루 호출 수가 이 값에 닿으면 그날 멈춤(한도 25,000)
+    keep_days: int = 21                      # 네이버 약관: 저장은 21일까지
+
+
+@dataclass(frozen=True)
+class AlertConfig:
+    """중요 공시 알림·소리(logic/material.importance)."""
+    enabled: bool = True
+    start: time = time(8, 0)                 # 이 시각부터
+    end: time = time(16, 0)                  #   이 시각 전까지만 알림·소리(밖이면 기록만)
+    contract_sales_pct: float = 10.0         # 공급계약 금액이 최근 매출액의 이 % 이상이면 중요
+    dilution_mcap_pct: float = 10.0          # 유상증자·CB·BW 규모가 시가총액의 이 % 이상이면 중요
+    sounds: dict = field(default_factory=lambda: {
+        "good": {"mac": "Glass", "win": "SystemAsterisk"},
+        "hold": {"mac": "Pop", "win": "SystemDefault"},
+        "bad": {"mac": "Basso", "win": "SystemHand"},
+        "status": {"mac": "Sosumi", "win": "SystemExclamation"}})
+    mute_shortcut: str = "Ctrl+Shift+M"
+
+
+DEFAULT_TEMPLATES = {
+    "contract": "계약 {amount} · 최근 매출 대비 {sales_pct} · 상대 {party} · {period}",
+    "piic": "{method} · 신주 {shares}주(기존 대비 {ratio}) · 조달 목적 합계 {fund}",
+    "cb": "권면 {amount}(시총 대비 {mcap_pct}) · 전환가 {price} · {method}",
+    "bw": "권면 {amount}(시총 대비 {mcap_pct}) · 행사가 {price} · {method}",
+    "tsstk": "취득 예정 {amount}(시총 대비 {mcap_pct}) · {method}",
+    "theme": "테마 {theme}{leading}{leader} · 같은 테마 {peers}",
+    "state": "{state}",
+    "past": "과거 '{rule}'{bucket} 뒤 다음 날: 시가 갭 평균 {gap}, 종가 평균 {close}, 상승 {up} ({n}건)",
+    "past_none": "과거 자료 없음",
+}
+
+
+@dataclass(frozen=True)
+class CommentConfig:
+    """자동 코멘트(logic/comment.py): 확인된 사실·계산값만. 지시 표현 금지."""
+    templates: dict = field(default_factory=lambda: dict(DEFAULT_TEMPLATES))
+    past_min_n: int = 5                      # 과거 반응은 이 건수 이상일 때만 평균을 보임
+    size_edges: tuple[float, ...] = (10.0, 30.0)   # 크기 구간(매출·시총 대비 %)
+    banned_words: tuple[str, ...] = ("매수", "매도", "사라", "팔아", "사세요", "파세요", "추천")
+
+
 @dataclass(frozen=True)
 class Config:
     exchange: str = "KRX"
@@ -163,6 +233,10 @@ class Config:
     auto: AutoConfig = field(default_factory=AutoConfig)
     dart: DartConfig = field(default_factory=DartConfig)
     finance: FinanceConfig = field(default_factory=FinanceConfig)
+    material: MaterialConfig = field(default_factory=MaterialConfig)
+    news: NewsConfig = field(default_factory=NewsConfig)
+    alert: AlertConfig = field(default_factory=AlertConfig)
+    comment: CommentConfig = field(default_factory=CommentConfig)
 
 
 @dataclass(frozen=True)
@@ -272,8 +346,58 @@ def load_config(path: Path | None = None) -> Config:
     finance = FinanceConfig(capital_impair_min_ratio=float(fn.get("capital_impair_min_ratio", 0.0)))
     if not 0 <= finance.capital_impair_min_ratio < 1:
         raise ConfigError("finance.capital_impair_min_ratio는 0 이상 1 미만.")
+    material, news, alert, comment = _load_material(raw)
     return Config(exchange=exchange, kiwoom=kiwoom, db_path=db_path, three_beat=three_beat, backfill=backfill,
-                  leader=leader, schedule=schedule, market=market, ui=ui, auto=auto, dart=dart, finance=finance)
+                  leader=leader, schedule=schedule, market=market, ui=ui, auto=auto, dart=dart, finance=finance,
+                  material=material, news=news, alert=alert, comment=comment)
+
+
+def _load_material(raw: dict) -> tuple[MaterialConfig, NewsConfig, AlertConfig, CommentConfig]:
+    from goldkey.logic.material import rule_from_dict
+
+    m = raw.get("material") or {}
+    try:
+        rules = tuple(rule_from_dict(r) for r in m["rules"]) if m.get("rules") else _default_rules()
+    except (ValueError, TypeError) as exc:
+        raise ConfigError(f"material.rules: {exc}") from exc
+    material = MaterialConfig(
+        poll_sec=int(m.get("poll_sec", 60)),
+        corp_cls=tuple(str(c) for c in m.get("corp_cls", ("Y", "K"))),
+        max_pages_live=int(m.get("max_pages_live", 5)),
+        max_pages_all=int(m.get("max_pages_all", 30)),
+        use_news=bool(m.get("use_news", False)),
+        rules=rules)
+    if material.poll_sec < 10:
+        raise ConfigError("material.poll_sec는 10초 이상.")
+    if not set(material.corp_cls) <= {"Y", "K", "N", "E"}:
+        raise ConfigError("material.corp_cls는 Y·K·N·E 중에서.")
+    n = raw.get("news") or {}
+    news = NewsConfig(**{f: type(getattr(NewsConfig(), f))(n[f]) for f in NewsConfig.__dataclass_fields__ if f in n})
+    if news.provider not in ("apihub", "developers"):
+        raise ConfigError(f"news.provider는 apihub 또는 developers (받은 값 {news.provider!r})")
+    if not 1 <= news.display <= 100:
+        raise ConfigError("news.display는 1~100.")
+    if news.min_interval_sec < 0.1:
+        raise ConfigError("news.min_interval_sec는 0.1초 이상.")
+    a = raw.get("alert") or {}
+    hours = a.get("hours") or ["08:00", "16:00"]
+    sounds = dict(AlertConfig().sounds)
+    for k, v in (a.get("sounds") or {}).items():
+        sounds[str(k)] = {**sounds.get(str(k), {}), **(v or {})}
+    alert = AlertConfig(enabled=bool(a.get("enabled", True)), start=_hhmm(hours[0]), end=_hhmm(hours[1]),
+                        contract_sales_pct=float(a.get("contract_sales_pct", 10.0)),
+                        dilution_mcap_pct=float(a.get("dilution_mcap_pct", 10.0)),
+                        sounds=sounds, mute_shortcut=str(a.get("mute_shortcut", "Ctrl+Shift+M")))
+    c = raw.get("comment") or {}
+    templates = {**DEFAULT_TEMPLATES, **{str(k): str(v) for k, v in (c.get("templates") or {}).items()}}
+    comment = CommentConfig(templates=templates, past_min_n=int(c.get("past_min_n", 5)),
+                            size_edges=tuple(float(x) for x in c.get("size_edges", (10, 30))),
+                            banned_words=tuple(str(x) for x in c.get("banned_words", CommentConfig().banned_words)))
+    for k, t in templates.items():
+        bad = [w for w in comment.banned_words if w in t]
+        if bad:
+            raise ConfigError(f"comment.templates.{k}에 쓰지 않는 표현이 있습니다: {', '.join(bad)}")
+    return material, news, alert, comment
 
 
 def _hhmm(value: object) -> time:

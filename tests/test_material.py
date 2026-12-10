@@ -201,3 +201,21 @@ def test_size_bucket_and_pct():
     assert mt.size_bucket(mt.SizeFacts(sales_pct=45)) == "30%+"
     assert mt.size_bucket(mt.SizeFacts()) == ""
     assert mt.pct(5, 50) == 10.0 and mt.pct(5, 0) is None
+
+
+def test_config_loads_material_sections(tmp_path):
+    from goldkey.config import ConfigError, load_config
+    cfg = load_config()
+    assert cfg.material.use_news is False and cfg.material.corp_cls == ("Y", "K")
+    assert mt.classify("단일판매ㆍ공급계약체결", cfg.material.rules).category == "good"
+    assert cfg.news.provider == "apihub" and cfg.news.stop_at == 23000 and cfg.news.keep_days == 21
+    assert cfg.alert.sounds["hold"] != cfg.alert.sounds["good"]
+    p = tmp_path / "c.yaml"
+    p.write_text("comment:\n  templates:\n    state: '{state} 매수'\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(p)
+    p.write_text("material:\n  rules:\n    - {name: x, cat: wow, any: [a]}\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(p)
+    p.write_text("material:\n  rules:\n    - {name: x, cat: good, any: [가나]}\n", encoding="utf-8")
+    assert mt.classify("가 나 다", load_config(p).material.rules).rule == "x"
