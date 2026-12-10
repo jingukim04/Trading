@@ -12,6 +12,7 @@ import sys
 from datetime import datetime, time, timedelta
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -41,10 +42,10 @@ from goldkey.ui.leader_center import (
     CardsPanel,
     MarketStrip,
     MemberTable,
-    NewsPanel,
     UnclassifiedPanel,
     closed_day_text,
 )
+from goldkey.ui.material_feed import DisclosureFeed, MaterialPanel
 from goldkey.ui.theme_dict_dialog import ThemeDictDialog
 from goldkey.ui.widgets import UiState, lead, muted
 
@@ -126,6 +127,11 @@ class MainWindow(QMainWindow):
             chk.setChecked(bool(self.state.get(key)))
             chk.toggled.connect(lambda v, k=key: self._toggle(k, v))
             top.addWidget(chk)
+        # 음소거 = 소리 끄기(알림 배너·기록은 그대로). 단축키는 config alert.mute_shortcut(맥은 Ctrl이 ⌘)
+        self.chk_sound.setToolTip(f"소리 켜기/끄기(음소거) — {self.cfg.alert.mute_shortcut}")
+        self.chk_sound.toggled.connect(self._sync_muted)
+        self.mute_key = QShortcut(QKeySequence(self.cfg.alert.mute_shortcut), self)
+        self.mute_key.activated.connect(lambda: self.chk_sound.setChecked(not self.chk_sound.isChecked()))
         btn = QPushButton("내 테마 사전")
         btn.clicked.connect(self.open_dict)
         top.addWidget(btn)
@@ -153,13 +159,19 @@ class MainWindow(QMainWindow):
         self.table = MemberTable()
         self.table.customContextMenuRequested.connect(self._table_menu)
         bottom.addWidget(self.table)
-        self.news = NewsPanel()
+        self.table.itemSelectionChanged.connect(self._on_row)
+        self.news = MaterialPanel()
         self.unclassified = UnclassifiedPanel()
         self.unclassified.table.customContextMenuRequested.connect(self._unclassified_menu)
         self.unclassified.export_requested.connect(self.export_unclassified)
+        self.feed = DisclosureFeed()
         self.side = QTabWidget()
         self.side.addTab(self.news, "뉴스·공시")
         self.side.addTab(self.unclassified, "분류 필요")
+        self.side.addTab(self.feed, "공시 피드")
+        self.side.currentChanged.connect(lambda _i: self._refresh_materials(force=True))
+        self._mat_key: tuple = ()
+        self._row_code: str | None = None
         bottom.addWidget(self.side)
         bottom.setSizes([640, 300])
         split.addWidget(bottom)
@@ -221,7 +233,8 @@ class MainWindow(QMainWindow):
         cache = f"테마 캐시 {snap.theme_cache_dt:%m/%d}" if snap.theme_cache_dt else "테마 캐시 없음"
         rt_tip = RT_TEXT.get(snap.realtime, snap.realtime) + (f" — {snap.realtime_msg}" if snap.realtime_msg else "")
         self.status.setText(f"마지막 갱신 {upd} · {cache} · "
-                            f"<span style='color:{RT_COLOR.get(snap.realtime, muted())}'>●</span> {rt_tip}")
+                            f"<span style='color:{RT_COLOR.get(snap.realtime, muted())}'>●</span> {rt_tip}"
+                            + "".join(f" · {x}" for x in (snap.disc_status, snap.news_status) if x))
         self.notice.setText(snap.notice)
         self.notice.setVisible(bool(snap.notice))
         if snap.board.top and not snap.board.leading:
@@ -235,6 +248,7 @@ class MainWindow(QMainWindow):
         self.side.setTabText(1, f"분류 필요 ({len(snap.unclassified)})")
         self.cards.update_from(snap, three)
         self._show_members()
+        self._refresh_materials()
 
     def _current_members(self):
         if not self.snap:
@@ -253,15 +267,75 @@ class MainWindow(QMainWindow):
 
     def _on_select(self) -> None:
         if self.snap:
+            self._row_code = None
             self.cards.update_from(self.snap, self.cfg.ui.show_three_beat_badge)   # 선택 테두리
             self._show_members()
+            self._request_news()
+            self._refresh_materials(force=True)
+
+    def _on_row(self) -> None:
+        rows = {i.row() for i in self.table.selectedItems()}
+        code = self.table.codes[min(rows)] if rows and min(rows) < len(self.table.codes) else None
+        if code != self._row_code:
+            self._row_code = code
+            self._request_news()
+            self._refresh_materials(force=True)
+
+    # ------------------------------------------------------------ 재료(뉴스·공시)
+    def _panel_codes(self) -> list[str]:
+        if self._row_code:
+            return [self._row_code]
+        return [m.quote.code for m in self._current_members()]
+
+    def _request_news(self) -> None:
+        if self.worker and hasattr(self.worker, "request_news"):
+            self.worker.request_news(self._panel_codes()[: self.cfg.news.max_targets])
+
+    def _center_codes(self) -> set[str]:
+        if not self.snap:
+            return set()
+        codes = {c.leader.quote.code for c in self.snap.board.cards}
+        for c in self.snap.board.cards:
+            if c.is_leading:
+                codes |= {m.quote.code for m in c.members}
+        return codes
+
+    def _refresh_materials(self, force: bool = False) -> None:
+        """공시·뉴스 DB가 바뀌었거나(material_ver) 선택이 바뀌면 보이는 탭만 다시 읽는다."""
+        if not self.snap:
+            return
+        from goldkey.logic.material import period_start
+        now = now_kst()
+        codes = self._panel_codes()
+        key = (self.snap.material_ver, tuple(codes), self.side.currentIndex())
+        if not force and key == self._mat_key:
+            return
+        self._mat_key = key
+        names = {m.quote.code: m.quote.name for m in self._current_members()}
+        try:
+            if self.side.currentWidget() is self.news:
+                since = period_start(now, self.cfg.schedule.close, self.cfg.market.holidays)
+                status = " · ".join(x for x in (self.snap.disc_status, self.snap.news_status) if x)
+                self.news.show_codes(self.store, codes, names, since, status)
+            elif self.side.currentWidget() is self.feed:
+                self.feed.reload(self.store, now.date(), self._center_codes())
+        except Exception:      # 화면 갱신 실패로 창이 멈추지 않게
+            logging.getLogger("goldkey.ui").exception("재료 패널 갱신 실패")
+
+    def _sync_muted(self, sound_on: bool) -> None:
+        if self.worker and hasattr(self.worker, "set_muted"):
+            self.worker.set_muted(not sound_on)
 
     # ------------------------------------------------------------ 알림
     def on_alert(self, title: str, body: str, kind: str) -> None:
         if self.chk_alert.isChecked():
             platform_utils.notify(title, body)
         if self.chk_sound.isChecked():
-            platform_utils.play_sound(kind)
+            snd = self.cfg.alert.sounds.get(kind.removeprefix("disc_")) if kind.startswith("disc_") else None
+            if snd:
+                platform_utils.play_named(snd["mac"], snd["win"])
+            else:
+                platform_utils.play_sound(kind)
         self.notice.setText(f"{title}: {body}")
         self.notice.show()
 

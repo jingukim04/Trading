@@ -26,7 +26,9 @@ from goldkey.ui.widgets import LEAD, color_for, eok, muted, pct, won
 
 UNTHEMED_KEY = "__unthemed__"
 FIN_BADGE = "재무✕"
-BADGE_COLOR = {"끼": "#ef6c00", FIN_BADGE: "#c62828"}
+MATERIAL_BADGE = "재료"
+BAD_BADGE = "악재"
+BADGE_COLOR = {"끼": "#ef6c00", FIN_BADGE: "#c62828", MATERIAL_BADGE: "#2e7d32", BAD_BADGE: "#c62828"}
 
 
 def badge_html(text: str, color: str, tip: str = "") -> str:
@@ -46,6 +48,12 @@ def member_badges(m: Member, snap: Snapshot, show_three_beat: bool) -> list[tupl
     why = snap.fin_fail.get(m.quote.code)
     if why is not None:
         out.append((FIN_BADGE, f"재무 탈락: {why}" if why else "재무 탈락"))
+    mk = snap.materials.get(m.quote.code)
+    if mk is not None and (mk.has_material or mk.bad_only):
+        head = "재료(전 거래일 15:30 이후 호재·보류 공시" + (" 또는 뉴스" if mk.news else "") + ")" if mk.has_material \
+            else "악재 공시만 있음(전 거래일 15:30 이후)"
+        tip = "\n".join([head + (" · 시각 추정 포함" if mk.estimated else "")] + [f"· {t}" for t in mk.titles[:6]])
+        out.append((MATERIAL_BADGE if mk.has_material else BAD_BADGE, tip))
     # 3박자 배지(show_three_beat)는 7단계에서 3박자 결과가 생기면 붙인다. 그 전에는 항상 숨김.
     return out
 
@@ -135,9 +143,9 @@ class CardWidget(QFrame):
             ld = members[0]
             lb = member_badges(ld, snap, show_three_beat)
             bds = " ".join(badge_html(b, BADGE_COLOR.get(b, "#6a1b9a"), tip) for b, tip in lb)
-            fin_tip = next((tip for b, tip in lb if b == FIN_BADGE), "")
-            if fin_tip:      # QLabel 안 span의 title은 마우스를 올려도 안 보여서 카드 툴팁에 한 줄 더함
-                self.setToolTip("\n".join(t for t in (self.toolTip(), f"대장 {ld.quote.name} {fin_tip}") if t))
+            for b, tip in lb:   # QLabel 안 span의 title은 마우스를 올려도 안 보여서 카드 툴팁에 한 줄 더함
+                if b in (FIN_BADGE, MATERIAL_BADGE, BAD_BADGE):
+                    self.setToolTip("\n".join(t for t in (self.toolTip(), f"대장 {ld.quote.name} {tip}") if t))
             up = f" · +5%↑ {card.up_strong}" if card else ""
             self.body.setText(
                 f"{len(members)}종목 · 합산 {eok(value)}{up}<br>대장 <b>{ld.quote.name}</b> "
@@ -233,8 +241,10 @@ class MemberTable(QTableWidget):
                     it.setForeground(QColor(muted()))
                 if c == 5 and tips:
                     it.setToolTip("\n".join(tips))          # 재무✕ 사유 등
-                    if FIN_BADGE in badges:
+                    if FIN_BADGE in badges or BAD_BADGE in badges:
                         it.setForeground(QColor(BADGE_COLOR[FIN_BADGE]))
+                    elif MATERIAL_BADGE in badges:
+                        it.setForeground(QColor(BADGE_COLOR[MATERIAL_BADGE]))
                 self.setItem(r, c, it)
 
 

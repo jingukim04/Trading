@@ -45,7 +45,7 @@ def test_window_renders_snapshot(app, tmp_path):
     assert "끼" in w.table.item(0, 5).text()
     assert "갭 +3.0% 출발" in w.table.item(1, 5).text()          # 장 마감: 배지 대신 정보
     assert "3박자" not in "".join(w.table.item(r, 5).text() for r in range(3))
-    assert w.news.text() == "뉴스·공시: 5단계 후 표시"
+    assert "공시" in w.news.toPlainText() and "없음" in w.news.toPlainText()
     assert "마지막 거래일 12/4" in w.guide.text() and w.rest.isHidden()
     assert "코스피" in w.strip.labels["001"].text() and "-9,812억" in w.strip.labels["KOSPI"].text()
     w.on_snapshot(snapshot(leading=False))
@@ -247,4 +247,43 @@ def test_finance_fail_badge_and_tooltip(app, tmp_path):
     assert "재무✕" in card.body.text() and why in card.toolTip()     # 대장(000000)이 재무 탈락
     other = w.table.codes.index("000002")
     assert "재무✕" not in w.table.item(other, 5).text()
+    w.close()
+
+
+def test_material_badges_panel_feed_and_mute(app, tmp_path):
+    from dataclasses import replace
+
+    from goldkey.db.store import StockRow, Store
+    from goldkey.logic.material import MaterialMark
+    from goldkey.ui.main_window import MainWindow
+    cfg = Config(kiwoom=KiwoomConfig(), db_path=tmp_path / "m.db")
+    today = datetime.now(KST).date().strftime("%Y%m%d")
+    with Store(tmp_path / "m.db") as st:
+        st.upsert_stocks([StockRow("000000", "종목0", "KOSPI", "0", "common")])
+        st.add_disclosures([{"rcept_no": today + "800001", "corp_code": "1", "code": "000000", "corp_name": "종목0",
+                             "corp_cls": "Y", "report_nm": "단일판매ㆍ공급계약체결", "rcept_dt": datetime.now(KST).date().isoformat(),
+                             "flr_nm": "", "rm": "유", "category": "good", "rule": "공급계약 체결",
+                             "first_seen_at": datetime.now(KST).isoformat(timespec="seconds"), "seen_src": "live"}])
+        st.save_alert(today + "800001", "000000", kind="good", important=True, reasons=["visible"],
+                      comment="계약 60.8억", notified=True, muted=False)
+    w = MainWindow(cfg, ui_state_path=tmp_path / "ui.json", start_worker=False)
+    snap = replace(snapshot(), materials={"000000": MaterialMark(True, False, ("단일판매ㆍ공급계약체결",)),
+                                          "000001": MaterialMark(False, True, ("감자결정",))},
+                   disc_status="공시 09:30", news_status="뉴스: 키 없음", material_ver=1)
+    w.on_snapshot(snap)
+    assert "재료" in w.table.item(0, 5).text() and "공급계약" in w.table.item(0, 5).toolTip()
+    assert "악재" in w.table.item(1, 5).text()
+    assert "공시 09:30" in w.status.text() and "뉴스: 키 없음" in w.status.text()
+    text = w.news.toPlainText()
+    assert "단일판매ㆍ공급계약체결" in text and "계약 60.8억" in text
+    w.side.setCurrentWidget(w.feed)
+    assert w.feed.table.rowCount() == 1 and w.feed.table.item(0, 5).text() == "주도센터"
+    w.feed.cat.setCurrentIndex(2)                                    # 악재
+    assert w.feed.table.rowCount() == 0
+    w.feed.cat.setCurrentIndex(0)
+    w.feed.chk_important.setChecked(True)
+    assert w.feed.table.rowCount() == 1
+    before = w.chk_sound.isChecked()
+    w.mute_key.activated.emit()
+    assert w.chk_sound.isChecked() is not before
     w.close()
