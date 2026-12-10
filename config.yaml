@@ -63,7 +63,7 @@ leader:                           # 주도센터(spec.md 4장)
   # 주도 테마 규칙(6-2단계). theme_wide: 테마 전체 구성 종목(보통주, 거래정지·거래대금 0 제외)으로
   #   n ≥ lead_min_n, 거래대금 가중 등락률 R ≥ lead_r, 상승 비율 B ≥ lead_b, +leading_chg 이상 S5 ≥ lead_s5,
   #   합산 거래대금 V ≥ lead_v_krw 이면 주도. top30: 옛 규칙(상위 30 안 +min_chg 종목 묶음, +leading_chg leading_cnt개)
-  rule: top30                     # 6-2단계 작업 중: 수집·화면이 끝나면 theme_wide로
+  rule: theme_wide                # theme_wide | top30(옛 규칙, 비교용)
   lead_min_n: 4
   lead_r: 3.0
   lead_b: 0.6

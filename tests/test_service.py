@@ -428,3 +428,18 @@ async def test_wide_halted_stock_excluded(server, fake_time, store):
     card = s.board.cards[0]
     assert card.n == 2 and [m.quote.code for m in card.members if m.halted] == ["000003"]
     await s.client.aclose()
+
+
+async def test_wide_live_all_batches_fail_does_not_mix_last_day(server, fake_time, store):
+    seed_bars(store)
+    serve_market(server)
+    server.add("ka10032", rank_page(ROWS))
+    server.add("ka10095", {"return_code": 1, "return_msg": "실패"})
+    server.add("ka10095", watch_page(["000001", "000002", "000003", "000004"]))
+    s, _, _ = svc(server, fake_time, store, MON_10, leader=WIDE)
+    s.load_rank_from_db(day=date(2026, 12, 4))
+    assert s.theme_src == "db"
+    await s.poll_rank()
+    assert s.theme_src == "" and s.theme_quotes == {}
+    assert {c.n for c in s.board.cards} == {4}                         # 상위 30(장중 값)만으로
+    await s.client.aclose()

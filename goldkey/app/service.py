@@ -277,6 +277,8 @@ class MarketService:
         if fresh:
             self.theme_quotes = fresh
             self.theme_src, self.theme_src_day = "live", None
+        elif self.theme_src != "live":           # 장중인데 한 번도 못 받음: 지난 거래일 값과 섞지 않는다
+            self.theme_quotes, self.theme_src, self.theme_src_day = {}, "", None
         self._ensure_avg(self.session().data_day)
 
     # ------------------------------------------------------------ 분류 필요

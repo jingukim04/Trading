@@ -66,7 +66,7 @@ Trading/
 │  │  ├─ golden_cross.py        5/20 이평, 최근 3일 교차, 장중 교차 임계가
 │  │  ├─ volume.py              20일 평균 2배 또는 거래대금 100억
 │  │  ├─ three_beat.py          점수(0~4), 리스트 모드(점수순 / 4점만), 태그
-│  │  ├─ themes.py              +4% 묶기, 주도 판정, 대장주, 다중 테마 배정(내 테마 → 연결 → 키움 → 업종), 분류 필요
+│  │  ├─ themes.py              주도 판정(theme_wide: 테마 전체 구성 지표 / top30: +4% 묶기), 대장주, 겹침 묶기, 다중 테마 배정(내 테마 → 연결 → 키움 → 업종), 분류 필요
 │  │  ├─ regular_close.py       정규장 종가 규칙 fix_series(다음 날 현재가 − pred_pre, 저가~고가 안일 때만)
 │  │  ├─ my_theme_csv.py / theme_links_csv.py  내 테마 사전·키움 테마 연결표·분류 필요 CSV
 │  │  ├─ material.py            (5단계) 공시 분류 규칙(config material.rules), 재료 판정(전 거래일 15:30 이후), 중요 공시 판정, 과거 반응
@@ -104,6 +104,7 @@ Trading/
 │     └─ models.py              Qt 표 모델, 신호
 ├─ scripts/
 │  ├─ check_kiwoom.py(거래대금 상위·테마), check_watch.py(ka10095 묶음), check_aftermarket.py, check_stock_info.py(ka10001)
+│  ├─ check_leading.py(DB 일봉으로 주도 테마 옛 규칙·theme_wide 나란히, 키움 호출 없음)
 │  ├─ check_highs.py(저장된 일봉으로 2년·상장 이후 최고가), check_themes.py(테마 캐시·상위 30 중 테마 없는 종목), check_market.py(ka20001·ka10051), check_token_session.py(같은 앱키 토큰·WS 중복)
 │  ├─ check_watch.py(ka10095 배치 크기), check_investor.py(ka10051/10065/90005), check_ws.py(0B/0J 100개)
 │  ├─ check_dart.py             DART 키·계정명 확인, 삼성전자·관리종목·사유별 탈락 예시 숫자(DART 사이트와 비교)
@@ -132,6 +133,7 @@ Trading/
 | theme_links | kiwoom_name, action(link/hide), my_theme, memo, updated_at | PK kiwoom_name(키움 테마 142개 이름이 모두 달라 이름으로 연결). 키움 테마 → 내 테마 연결 또는 숨김. 내 테마와 이름이 같은 키움 테마는 표에 없어도 자동 연결 |
 | classify_needed | dt, code, name, first_seen, best_rank, max_chg, value_krw, hint | PK(dt, code). 그날 거래대금 상위 30(등락률 무관)에 들었는데 내 테마(직접·연결)가 없던 종목. 30초 순위마다 upsert(best_rank 최소, max_chg 최대). hint = 키움 테마 또는 업종 |
 | close_snapshots | dt, saved_at, src(live/minute), quotes_json, indices_json, flows_json | PK(dt). 그날 15:30 정규장 마지막 값(상위 30·지수·순매수). 장 마감 모드·다음 날 장 전 화면이 쓴다(2026-12-07) |
+| close_theme_quotes | dt, code, name, price, change_rate, value_krw, open, base_price, upper_limit | PK(dt, code). 그날 15:30 테마 구성 합집합 정규장 마지막 값(실시간 스냅샷 저장 때 함께, 2026-12-10). 장 마감 모드 theme_wide 판정용, 없으면 일봉 |
 
 ### 2.2 시세·지표
 | 테이블 | 컬럼 | 키·비고 |
@@ -245,6 +247,16 @@ Trading/
   - B(src=minute): 15:30 뒤에 처음 켰으면 ka10032 1회로 순서만 받고, 종목마다 ka10080(1분봉, 수정주가)에서 체결시간이 오늘 15:30:00 이하인 마지막 봉의 현재가·전일대비로 정규장 종가·등락률을 만든다(약 30회). 거래대금은 ka10032 값이라 애프터마켓이 섞인다(상태줄 표시). 시가·기준가는 ka10095.
   - 상태줄: '장 마감 · 15:30 장 마감 값(M/D)'(B면 '· 거래대금은 애프터마켓 포함').
 - **장 전 지수·순매수(2026-12-07)**: 장 운영일 09:00 전에는 ka20001 등락률 +0.00%, ka10051 순매수 0억이 온다. 이전 거래일 close_snapshots가 있으면 그 지수·순매수를 '(M/D)'와 함께, 없으면 '장 시작 전'으로 표시. 장 전 순위도 이전 거래일 스냅샷을 먼저 쓴다(그 시각 DB 종가는 base-close 전이면 애프터마켓 값).
+- **주도 테마 theme_wide(2026-12-10, 6-2단계, `leader.rule`)**: 상위 30 안 몇 종목이 아니라 테마 **전체 구성 종목**으로 판정한다.
+  - 구성: 테마 구성 합집합(키움 theme_members + 내 테마 assign, 보통주 673종목)을 위 배정 규칙(①②③, 업종 없음)으로 뒤집음. 여러 내 테마에 든 종목은 각 테마에 모두 넣고, 종목 표 테마 칸에는 그날 가장 강한 테마 하나(주도 > R > V, 칸 툴팁에 전부).
+  - 계산 대상: 거래정지(stocks.state) 아님, 거래대금 > 0. n, V(합산 거래대금), M(V / 직전 `avg_value_days` 20거래일 평균 거래대금 합, 평균 없는 새 종목은 양쪽에서 뺌; 일봉 거래대금은 애프터마켓 포함이라 장중 M은 조금 낮다), R(거래대금 가중 등락률, 한 종목 ≤ `theme_weight_cap` 25%, 넘친 몫은 나머지에 비례로 다시 나눔, 상한 × n < 1이면 같은 가중치), B(상승 비율), S5(+`leading_chg` 이상), 상한가 수(현재가 ≥ 상한가, 없으면 등락률 ≥ 29.5).
+  - 주도: n ≥ `lead_min_n` 4, R ≥ `lead_r` 3.0, B ≥ `lead_b` 0.6, S5 ≥ `lead_s5` 2, V ≥ `lead_v_krw` 1,000억. 카드 툴팁에 미달 항목.
+  - 대장: 대장주 규칙 중 거래대금 ≥ `leader_min_value_krw` 100억. 없으면 등락률 1위 + '100억 미만' 배지.
+  - 겹침 묶기(`merge_overlap`): 대장이 같고 +5% 종목이 작은 쪽 S5의 절반 이상 겹치면 카드 하나로. 남는 카드는 주도 먼저, 그다음 V 큰 쪽(주도 아닌 큰 테마 '코스닥_라이징스타'가 주도 '반도체_시스템반도체'를 삼키지 않게). 나머지 이름은 '같이 움직인 테마'. max_cards에서 한 자리.
+  - 카드 순서: 주도 → R ≥ 0(`card_sort` value=V / multiple=M) → R < 0, `max_cards` 12. 업종 카드 없음(테마 없는 상위 종목은 '테마 없음'·'분류 필요'에만). 카드를 누르면 표에 테마 전체 구성(상위 30 밖 순위 '-', 거래정지 회색).
+  - 시세: 장중 ka10032 다음 합집합을 ka10095 `watch_batch` 100개씩(7회) 30초마다, 실시간 틱은 합집합에도 반영. 한 번도 못 받으면 지난 거래일 값과 섞지 않고 상위 30만. 장 전·장 마감은 close_theme_quotes → 없으면 그날 일봉(상태줄 '테마 지표는 M/D 일봉').
+  - 중요 공시 ①·뉴스 대상(`visible_codes`): 카드 대장 + 주도 테마마다 등락률 상위 `alert.visible_per_theme` 5 + 거래대금 상위 30. 테마 전체로 넓히지 않는다(알림·소리 과다).
+  - top30(옛 규칙)으로 바꾸면 위 +4% 묶기 그대로(업종 카드 포함). 카드 지표는 카드에 든 종목으로 계산해 보인다.
 - 주도 테마가 없으면 '쉬는 날'을 크게 표시. 주도 테마가 새로 생기거나 없어지거나 대장주가 바뀌면 알림·소리(`alert_cooldown_sec` 60초 안 같은 내용은 다시 안 알림, 상단 토글로 끔).
 - 창 크기·위치·항상 위·알림·소리 토글은 `data/ui_state.json`.
 
@@ -416,6 +428,7 @@ DART(OpenAPI)·네이버는 키움이 아니므로 별도로 정리:
 | --- | --- | --- |
 | ka10032 거래대금상위 | 30초마다 1~2쪽 | 2~4 |
 | ka10095 풀 조회 | 30초마다 ⌈302/100⌉=4 | 8 |
+| ka10095 테마 구성 합집합(theme_wide, 2026-12-10) | 30초마다 ⌈673/100⌉=7 | 14 |
 | ka10051 투자자 순매수 | 5분마다 2시장 | 0.4 |
 | ka90005 프로그램 | 5분마다 2시장 | 0.4 |
 | ka10065 수급 상위 | 하루 4회 × 2(외국인·기관) | 평소 0, 해당 분 8 |
@@ -459,7 +472,10 @@ schedule: {premarket: "08:30", open: "09:00", close: "15:30", close_save: "15:40
            supply_slots: ["09:50", "11:00", "13:00", "15:20"], watch_window: ["09:00", "09:30"], supply_alert: "09:50"}
 leader: {rank_top: 30, rank_max_pages: 3, min_chg: 4.0, leading_chg: 5.0, leading_cnt: 3, min_card_members: 1,
          kki_value_krw: 100000000000, kki_chg: 29.0, kki_days: 250, theme_source: my_first, sector_cards: true, sector_can_lead: false, gap_min_chg: 2.0, gap_watch_min: 60, alert_cooldown_sec: 60,
-         limit_up_chg: 29.5, rank_min_sum_krw: 10000000000}
+         limit_up_chg: 29.5, rank_min_sum_krw: 10000000000,
+         rule: theme_wide, lead_min_n: 4, lead_r: 3.0, lead_b: 0.6, lead_s5: 2, lead_v_krw: 100000000000,
+         theme_weight_cap: 0.25, leader_min_value_krw: 10000000000, card_sort: value, max_cards: 12, merge_overlap: true,
+         avg_value_days: 20}   # 2026-12-10 6-2단계. rule: top30이면 옛 규칙
 backfill: {bar_complete_after: "20:10", aftermarket_start: "2026-09-14"}
 market: {holidays: ["2026-12-25", "2026-12-31", "2027-01-01"]}   # 비어 있으면 휴장일도 평일이면 장중으로 판단
 ui: {always_on_top: true, alerts: true, sound: true, show_three_beat_badge: false}   # 3박자 배지는 7단계 전까지 숨김
@@ -476,6 +492,7 @@ backfill에 추가: new_listing_max 50, adj_redo_max 20   # job daily가 한 번
 material: {poll_sec: 60, corp_cls: [Y, K], max_pages_live: 5, max_pages_all: 30, use_news: false,
            rules: [{name, cat: good|hold|bad|none, any: [...], not: [...], status, periodic, detail: piic|cb|bw|tsstk|contract}, ...]}
 alert: {enabled: true, hours: ["08:00", "16:00"], contract_sales_pct: 10, dilution_mcap_pct: 10, mute_shortcut: "Ctrl+Shift+M",
+        visible_per_theme: 5,
         sounds: {good: {mac: Glass, win: SystemAsterisk}, hold: {mac: Pop, win: SystemDefault},
                  bad: {mac: Basso, win: SystemHand}, status: {mac: Sosumi, win: SystemExclamation}}}
 comment: {templates: {contract, piic, cb, bw, tsstk, theme, state, past, past_none}, past_min_n: 5, size_edges: [10, 30],
@@ -524,3 +541,11 @@ comment: {templates: {contract, piic, cb, bw, tsstk, theme, state, past, past_no
     | 1,000억 (12/4 상위 30) | 30 | 27 | 23 | 15 |
     | 2,000억 (12/4 상위 30) | 29 | 26 | 21 | 13 |
     | 3,000억 (12/4 상위 30) | 27 | 23 | 18 | 11 |
+
+15. **주도 테마 theme_wide 비교(2026-12-10, check_leading.py, DB 일봉)**: 일봉 거래대금은 애프터마켓 포함, 상한가는 등락률 ≥ 29.5, 거래정지는 오늘 종목 목록 기준.
+    | 날짜 | 옛 규칙(top30) 주도 | theme_wide 주도(같이 움직인 테마) |
+    | --- | --- | --- |
+    | 12/8 | 2차전지 | AI·클라우드, 로봇, 그린카_하이브리드카/전기차(2차전지_완제품, 합성고무), 2차전지_소재, 합성수지, 스마트 그리드(휴대폰_수동부품) |
+    | 12/9 | 없음 | 그린카_하이브리드카/전기차(**자동차_전장화 수혜** — 그 자체도 기준 충족: n 10 · 2,894억 · 2.8배 · R +4.1% · 상승 90%, 자동차_차량용 반도체; 대장 현대모비스 같음), **휴대폰_케이스/기구물**(n 7 · 1,351억 · 4.0배 · R +4.4% · 상승 71%; 태블릿 PC) |
+    | 12/10 | 보안 | 보안, PCB(LED, 휴대폰_카메라, 스마트폰_애플 관련주), 전자결제, 반도체_시스템반도체(코스닥_라이징스타, 코스닥_히든챔피언), SI |
+    - 사용자가 12/9에 짚은 두 테마가 모두 잡힘. 장중 실제 확인(ka10095 7회 응답 시간, 장중 카드 값)은 다음 장중에 앱으로.
