@@ -54,9 +54,10 @@ Trading/
 │  │  ├─ client.py              DART 공통(간격·재시도·status 처리·하루 호출 수 api_usage·멈춤선), 예외 메시지 가림
 │  │  ├─ api.py                 다중회사 주요계정(fnlttMultiAcnt), 감사의견(accnutAdtorNmNdAdtOpinion) → 행 dataclass
 │  │  ├─ corpcode.py            고유번호(corpCode.xml ZIP, data/dart/, 7일마다)
-│  │  └─ classify.py            (5단계) 공시 제목 → 호재/악재/판단 보류 (config의 키워드 규칙)
+│  │  └─ disclosure.py          (5단계) list.json 수집(새 건수 = total_count − 이미 본 건수만큼 쪽 넘김), 상세 숫자
+│  │                            (piicDecsn·cvbdIsDecsn·bdwtIsDecsn·tsstkAqDecsn, 공급계약은 document.xml 원문 표), 정기공시 → 재무 다시 받기 대기
 │  ├─ news/
-│  │  └─ naver.py               뉴스 검색(제목·링크·시각만), 일일 호출 카운터, 한도 접근 시 중단
+│  │  └─ naver.py               (5단계) 뉴스 검색(apihub 기본·developers), 제목에 종목명 있는 기사만 제목·링크·시각 저장, 23,000에서 멈춤
 │  ├─ logic/                    순수 계산(입출력 없음, 테스트 중심)
 │  │  ├─ bars.py                계산용 봉 형식(Bar)
 │  │  ├─ universe.py            종목 종류 판정(보통주 / 우선주·스팩·ETF·ETN·리츠 등)
@@ -68,6 +69,8 @@ Trading/
 │  │  ├─ themes.py              +4% 묶기, 주도 판정, 대장주, 다중 테마 배정(내 테마 → 연결 → 키움 → 업종), 분류 필요
 │  │  ├─ regular_close.py       정규장 종가 규칙 fix_series(다음 날 현재가 − pred_pre, 저가~고가 안일 때만)
 │  │  ├─ my_theme_csv.py / theme_links_csv.py  내 테마 사전·키움 테마 연결표·분류 필요 CSV
+│  │  ├─ material.py            (5단계) 공시 분류 규칙(config material.rules), 재료 판정(전 거래일 15:30 이후), 중요 공시 판정, 과거 반응
+│  │  ├─ comment.py             (5단계) 자동 코멘트 2~4줄(핵심 숫자·영향 범위·종목 상태·과거 반응, 틀은 config)
 │  │  ├─ badges.py              끼, 갭 관찰
 │  │  ├─ session.py             장 운영일(휴장일 목록), 시간대(장 전·관망·장중·장 마감), 09:50 1회 알림
 │  │  └─ subscriptions.py       실시간 100개 배분(우선순위, 바꿈 최소화)
@@ -82,10 +85,12 @@ Trading/
 │  │  ├─ themes.py              키움 테마 캐시 받기(`job themes`, ka90001+ka90002)
 │  │  ├─ backfill.py            최초 설치: 일봉 3년·월봉, 이어받기, fix_series 적용·base 값 유지(지난 3개월 '추정' 캘린더는 다음 단계)
 │  │  ├─ regular_close.py       `job regular-close`(과거 한 번), `job base-close`(아침 기준가)
-│  │  └─ daily.py               `job daily`(밤 일봉 갱신)
+│  │  ├─ disclosures.py         `job disclosures`(그날 공시 전체·분류, --reclassify, 21일 지난 뉴스 삭제)
+│  │  └─ daily.py               `job daily`(밤 일봉 갱신, 수정주가가 바뀐 종목 자동 재백필)
 │  ├─ app/                      6단계: 화면과 수집을 잇는 층
 │  │  ├─ state.py               화면에 넘기는 스냅샷(바꿀 수 없는 값)
 │  │  ├─ service.py             주도센터 수집·계산(asyncio, Qt 없음, 테스트 대상)
+│  │  ├─ materials.py           (5단계) 공시 60초·뉴스 5분 작업, 중요 판정·코멘트·alerts(Qt 없음)
 │  │  ├─ applock.py             data/app.lock: 앱 한 개만, 앱이 켜져 있으면 실시간 여는 스크립트 거부
 │  │  └─ worker.py              service를 별도 QThread·asyncio 루프에서 돌리고 시그널로 전달
 │  └─ ui/
@@ -93,7 +98,7 @@ Trading/
 │     ├─ main_window.py         탭 4개(지금은 주도센터만), 항상 위·알림·소리 토글, 상태줄(시간대, 마지막 갱신, 테마 캐시 날짜, 실시간 연결)
 │     ├─ leader_center.py       시장 요약 띠, 테마 카드, 대장주, 배지, 수급 타임라인, 시간대 안내
 │     ├─ three_beat_view.py     3박자 표, 표시 방식 안내, 새 종목 소리
-│     ├─ material_feed.py       공시·뉴스 피드(종목·테마 연결)
+│     ├─ material_feed.py       (5단계) 뉴스·공시 패널(선택 카드·종목), 공시 피드 탭(분류·주도센터 종목만·중요만 보기)
 │     ├─ calendar_view.py       월 달력, 날짜 상세, 테마·종목 검색
 │     ├─ theme_dict_dialog.py   내 테마 사전 편집
 │     └─ models.py              Qt 표 모델, 신호
@@ -106,7 +111,7 @@ Trading/
 ├─ tests/
 │  ├─ fixtures/                 API별 가짜 응답 JSON(명세 예시 + 실제 응답 일부)
 │  ├─ test_parse.py, test_client.py(간격·재시도·kt 차단), test_highs.py, test_golden_cross.py
-│  ├─ test_themes.py, test_three_beat.py, test_finance.py, test_dart_client.py, test_jobs_finance.py, test_redact.py, test_classify.py
+│  ├─ test_themes.py, test_three_beat.py, test_finance.py, test_dart_client.py, test_jobs_finance.py, test_redact.py, test_material.py, test_comment.py, test_disclosure.py, test_naver.py, test_materials_service.py
 │  └─ test_store.py, test_subscriptions.py, test_jobs_*.py(가짜 시계)
 ├─ docs/ spec.md, design.md
 └─ data/ (market.db, kiwoom.lock), logs/      ← git 제외
@@ -188,8 +193,10 @@ Trading/
 | daily_themes | trade_dt, rank, theme_key, theme_name, member_cnt, up5_cnt, value_sum_krw, leader_code, leader_chg, leader_value_krw, is_leading, is_estimated | PK(trade_dt, theme_key). 15:40 저장, 추정분은 is_estimated=1 |
 | daily_stocks | trade_dt, code, chg_pct, value_krw, theme_key, tags(대장/끼/3박자/신고가/골든크로스, 쉼표 구분), is_estimated | PK(trade_dt, code) |
 | beat_results | trade_dt, code, score, c1(near/hold/break/NULL), n_years, is_ath, m2, m2_dt, c2_gc, c3_vol, material, bad_only, first_seen_at, last_seen_at, final(0/1) | PK(trade_dt, code). 장중 변할 때 upsert, 15:40 final=1 |
-| disclosures | rcept_no, corp_code, code, corp_name, report_nm, rcept_dt, first_seen_at, category(good/bad/hold/none), rule | PK rcept_no. 계속 보관 |
-| news | id, code, theme_key, title, link, pub_at, fetched_at | UNIQUE(code, link). fetched_at 21일 지나면 밤 작업이 삭제 |
+| disclosures | rcept_no, corp_code, code(stock_code), corp_name, corp_cls, report_nm, rcept_dt, flr_nm, rm, first_seen_at, seen_src(live/startup/night/manual), category(good/bad/hold/none), rule, correction, status, periodic, detail(JSON) | PK rcept_no. **유가·코스닥 공시를 universe 밖까지 모두 저장**(쪽 넘김 계산용), 판정·화면은 stocks와 join해 universe만. first_seen_at은 처음 본 값 유지. 계속 보관 |
+| news | id, code, title, link, pub_at, fetched_at | UNIQUE(code, link). 요약(description)은 저장 안 함. fetched_at 21일 지나면 앱 시작·밤 작업이 삭제 |
+| alerts | rcept_no, code, created_at, kind(good/hold/bad/status), important, reasons(JSON: visible/contract/dilution/status), comment, notified, muted | PK rcept_no(같은 공시 한 번만). 우리 종목의 none 아닌 공시마다 판정·코멘트 기록 |
+| finance_refresh | code, rcept_no, report_nm, queued_at, done_at | PK code. 정기공시를 본 종목 → 밤 `job finance --queued` |
 | market_flows | ts, market, index_value, index_chg, foreign_krw, inst_krw, indiv_krw, program_krw | PK(ts, market). 5분마다 + 15:40 최종 |
 | supply_marks | trade_dt, slot(09:50/11:00/13:00/15:20), investor(foreign/inst), rank, code, net_krw | PK(trade_dt, slot, investor, rank) |
 
@@ -217,7 +224,7 @@ Trading/
 2. 종목 목록 갱신: ka10099(코스피 0, 코스닥 10) → stocks, 관리종목 표시.
 3. 테마 캐시: ka90001(전체) → themes, ka90002 × 테마 수 → theme_members. 장중에는 다시 부르지 않는다.
 4. 재무 탈락 목록: financials·audit_opinions·stocks로 finance_screen 작성(DART는 부르지 않고 저장된 값만 씀. DART 갱신은 `job finance`). → 2026-12-08부터 auto morning의 ①②(`job stocks` → `job finance --screen-only`)가 한다.
-5. 밤 사이 공시 한 번 훑기: DART list.json(전 영업일 15:30 이후~지금) → disclosures, 분류.
+5. 밤 사이 공시: 앱이 시작할 때 직전 거래일~오늘 list.json 전체 쪽(seen_src=startup, 알림 없음) → disclosures, 분류(5단계 구현).
 6. 오늘 후보 풀(candidate_pool) 확정, 재무 탈락 종목 제거.
 7. 화면 프로세스 자동 실행(작업 스케줄러, 08:40).
 
@@ -266,7 +273,7 @@ Trading/
 
 ### 밤 20:30 (`job daily`, 약 13분, 2026-12-07 구현)
 - 평일 20:10(`backfill.bar_complete_after`) 뒤: 보통주마다 ka10081 1쪽 → DB에 없는 날짜 봉만 추가(옛 봉은 지우거나 통째로 바꾸지 않음) → 받은 쪽 안에서 전날까지 ext 봉을 next_day로(base·regular는 그대로, 범위 밖은 보고) → 바뀐 종목 지표 다시 계산 → job_runs 기록.
-- 20:10 전에 돌리면 오늘 봉은 넣지 않는다. 이미 있는 날짜의 원래 종가가 close_ext와 다르면(수정주가 변화) 그 종목은 손대지 않고 `job backfill --codes … --redo` 목록으로. 일봉이 없는 종목(새 상장)은 끝에 `run_backfill(codes, refresh_list=False)`로 일봉 3년·월봉·고가 계단·chart_stats까지 받는다(한 번에 `backfill.new_listing_max` 50개, 종목당 키움 약 4회, 2026-12-08). 그 전에는 '백필 필요'로 출력만 했다. 끊기면 다시 실행(이미 목표일 봉이 있는 종목은 건너뜀, `--redo`). 월봉은 받지 않는다(월초에 지난달 월봉 다시 받기는 다음 단계).
+- 20:10 전에 돌리면 오늘 봉은 넣지 않는다. 이미 있는 날짜의 원래 종가가 close_ext와 다르면(수정주가 변화: 권리락·분할·병합) 그 종목은 끝에 `run_backfill(codes, redo=True, refresh_list=False)`로 일봉 3년·수정 전 1쪽·월봉·고가 계단·chart_stats를 다시 받는다(한 번에 `backfill.adj_redo_max` 20개, 넘친 것은 `job backfill --codes … --redo --no-list` 안내, 2026-12-10. 계기: 액트로 290740 12/10 1:1 무상증자 권리락). 일봉이 없는 종목(새 상장)은 끝에 `run_backfill(codes, refresh_list=False)`로 일봉 3년·월봉·고가 계단·chart_stats까지 받는다(한 번에 `backfill.new_listing_max` 50개, 종목당 키움 약 4회, 2026-12-08). 그 전에는 '백필 필요'로 출력만 했다. 끊기면 다시 실행(이미 목표일 봉이 있는 종목은 건너뜀, `--redo`). 월봉은 받지 않는다(월초에 지난달 월봉 다시 받기는 다음 단계).
 - 시간: 2,570회 × 약 0.3초 = 약 11~13분(12/7 regular-close 실측 2,584회 13.0분) + 지표 약 6초.
 - 아래 `job nightly`(ka10095 26회 방식)는 정규장 종가를 고치지 못해 쓰지 않는다(계획만 남김).
 - **실패 재시도(2026-12-08)**: 12/7 밤 시작 직후 1분 동안 네트워크 오류(ReadError)로 203종목이 빠졌다. 첫 바퀴가 끝나면 실패 종목을 10초 뒤 한 번 더 받고, 그래도 실패하면 '실패 종목 K개: 코드 이름 이유'를 출력한다(rc 2).
@@ -286,12 +293,30 @@ Trading/
 ### 매일 자동 실행 (`python -m goldkey auto morning|night`, 2026-12-08)
 - 맥은 launchd LaunchAgent(`deploy/macos/`, install.sh·uninstall.sh·README.md), 윈도우는 같은 명령을 작업 스케줄러에 등록할 예정.
 - **아침(평일 08:10)**: 장 운영일(주말·`market.holidays` 제외)이면 (2026-12-08 추가: ⓐ `job stocks` 종목 목록 ka10099 — 12/6 뒤로 한 번도 갱신되지 않았던 문제, 관리종목·새 상장 반영, 실패해도 알림만 내고 계속 ⓑ `job finance --screen-only` 재무 판정을 DB만으로 다시) ① `job daily`(밤에 맥이 자고 있어 빠진 전날 봉, 일봉 없는 새 종목 백필) ② `job base-close`(rc 2 = 아직 오늘 기준가 없음이면 `auto.base_close_retry_min` 5분마다 `auto.base_close_until` 08:55까지; 못 하면 알림) ③ 주도센터 앱 `run --auto`로 프로세스를 바꿈(exec). 이미 앱이 켜져 있거나 15:30 뒤면 앱은 띄우지 않는다.
-- **밤(평일 20:30)**: 장 운영일이면 `job daily`. **그 주 마지막 장 운영일**(다음 거래일이 다음 주: 보통 금요일, 금요일이 휴장이면 목요일)이면 이어서 `job finance`(DART 수집·판정, 주간 약 1~2분, 3~4월엔 감사의견이 많아 최대 약 15분). 정기공시를 보고 바로 다시 받는 것은 5단계.
+- **밤(평일 20:30)**: 장 운영일이면 `job daily` → `job disclosures`(그날 공시 전체·분류, 21일 지난 뉴스 삭제, 약 15초) → **그 주 마지막 장 운영일**(다음 거래일이 다음 주: 보통 금요일, 금요일이 휴장이면 목요일)이면 `job finance`(DART 수집·판정, 주간 약 1~2분, 3~4월엔 감사의견이 많아 최대 약 15분), 다른 날은 `job finance --queued`(정기공시를 본 종목만, 없으면 바로 끝). 앞 단계가 실패해도 알림만 내고 다음 단계를 한다(2026-12-10).
 - `data/auto.lock`으로 아침·밤 작업이 겹치지 않게 한다(맥이 깨어날 때 놓친 작업이 한꺼번에 돌 수 있음, 뒤에 온 쪽이 `auto.lock_wait_min` 30분까지 기다림).
 - 실패(rc≠0, 예외)는 `platform_utils.notify`로 알린다. 로그는 `logs/auto-YYYYMMDD.log`와 `logs/launchd-*.log`.
 - **잠들지 않게**: plist가 `caffeinate -d -i -s`(아침, 앱이 떠 있는 동안 화면까지) / `-i -s`(밤)로 감싼다. 앱은 같은 프로세스라 앱이 끝나면 caffeinate도 끝난다. plist `WorkingDirectory`는 프로젝트 폴더(.env·상대 경로).
 - **자동 종료**: `run --auto`로 띄운 앱은 장 운영일 `auto.quit_at`(16:00) 뒤 그날 장 마감 스냅샷이 저장됐으면(없어도 30분 더 지나면) 스스로 닫힌다. 맥이 밤새 깨어 있지 않게 하려는 것. 손으로 켠 앱은 닫히지 않는다.
 - **pmset**: `sudo pmset repeat wakeorpoweron MTWRF 08:08:00`(깨우기는 하루 한 번만 가능). 20:30에 맥이 자고 있으면 밤 작업은 깨어난 뒤 돌고, 아침 ①이 빠진 봉을 채운다(약 13분). 전원 연결 시 자동 잠자기 방지를 켜 두면 20:30 작업이 제시간에 돈다.
+
+### 재료: 공시·뉴스 (5단계, 2026-12-10 구현)
+- **앱 작업 스레드**(`app/materials.py`, MarketService.run 안 별도 asyncio 작업): 시작 때 직전 거래일~오늘 전체(seen_src=startup, 알림 없음) → `material.poll_sec` 60초마다 오늘 새 공시(seen_src=live). 앱이 켜져 있는 동안 계속(auto는 16:00 종료).
+- **쪽 넘김**: list.json은 최신 먼저지만 **rcept_no 순서가 아니다**(2026-12-10 실측: 거래소 …80…·…90…와 금감원 …00…가 섞이고, 유가 286건 중 78곳·코스닥 311건 중 106곳에서 rcept_no가 거꾸로; 마지막 쪽에 rcept_no 20261209…인데 rcept_dt 20261210인 줄도 있음). 그래서 '처음 보는 rcept_no가 한 쪽에 꽉 차면 다음 쪽' 대신 corp_cls마다 **새 건수 = total_count − 오늘 이미 저장한 건수**를 세고, 그만큼 새 rcept_no를 찾을 때까지 쪽을 넘긴다(상한 `material.max_pages_live` 5, 시작·밤은 `max_pages_all` 30). 못 찾은 수는 상태줄·결과에 '못 받은 N건'.
+- **분류**(`logic/material.py`, 규칙은 config `material.rules` 순서대로 첫 일치, 앞의 [기재정정]·[첨부정정] 등은 떼고 correction 표시):
+  - none: 결과·상황·변동 보고(소유상황·대량보유·주주명부폐쇄·증권발행실적 등), 정기공시(사업·반기·분기·감사보고서 → finance_refresh)
+  - 상태(bad, 상태 알림): 매매거래정지·관리종목·상장적격성 실질심사·불성실공시법인·투자경고/위험/단기과열 지정·투자주의환기종목·상장폐지(‘해제’는 hold)
+  - bad: 감사의견 비적정, 공급계약 해지, 감자, 자기주식 처분, CB·BW·EB 발행, 전환청구권 행사(추가상장 포함), 유상증자 주주배정·일반공모
+  - good: 공급계약 체결, 자기주식 취득(신탁계약은 상세 API가 달라 숫자 없이 따로), 주식 소각, 특허
+  - hold: 무상증자, 유상증자 제3자배정(방식 확인 못 하면 hold), 경영진 변경, 소송, 잠정실적, 배당결정, 투자판단 주요경영사항, 기타 경영사항, 합병·분할·양수도·지분 취득, 조회공시 답변·풍문 해명
+  - **제목만으로 모르는 것**: 유상증자 방식(→ piicDecsn ic_mthn), 잠정실적 흑자·적자(→ hold), 배당 증감(→ hold), 감사보고서제출의 의견(제목에 없음, 비적정은 거래소 공시·관리종목으로 잡힘), 소유상황보고서의 매수·매도(→ none), 투자판단 주요경영사항의 내용(임상·허가 등, → hold).
+  - 규칙을 바꾼 뒤: `job disclosures --reclassify [--days N]`(DART 호출 없음).
+- **재료 판정**: 전 거래일 15:30 < 공시 시각 ≤ 지금 사이 good·hold 1건 이상 = 재료, good·hold 없이 bad만 = '악재' 배지. 공시 시각 = min(first_seen_at, 접수일 23:59:59), 앱이 직접 못 본 것(startup·night·manual)은 '시각 추정'(사용자 결정 2026-12-10). `material.use_news: true`면 뉴스 1건 이상도 재료(기본 false).
+- **중요 공시**(알림 대상, 하나라도 맞으면): ① 주도센터에 보이는 종목(대장주·주도 테마 구성) 또는 거래대금 상위 30 종목의 good·hold·bad ② 공급계약 금액 ≥ 최근 매출 × `alert.contract_sales_pct` 10% ③ 유상증자(신주/증자 전 주식수)·CB·BW 규모 ≥ 시가총액(list_count × 현재가, 없으면 전일 종가) × `alert.dilution_mcap_pct` 10% ④ 주도센터 종목의 상태 공시. 알림은 seen_src=live이고 정정이 아니며 `alert.hours` 08:00~16:00 안일 때만, 같은 공시 한 번(alerts PK). 소리는 종류별(good·hold·bad·status, `alert.sounds`), 음소거는 [소리] 체크·단축키 `alert.mute_shortcut`(알림 배너·기록은 그대로).
+- **자동 코멘트**(`logic/comment.py`, AI·외부 API 없음, 사실·계산값만, 금지어는 config 로드 때 막음): ① 핵심 숫자(공시 유형별 틀) ② 테마·주도 여부·대장 여부·같은 테마 3종목 등락·거래대금 ③ 오늘 등락·거래대금·신고가·골든크로스·끼·재무✕ ④ 같은 규칙(·크기 구간) 지난 공시 뒤 다음 날 시가 갭·종가 평균·상승 비율(`comment.past_min_n` 5건 미만이면 '과거 자료 없음'; 과거 공시 채우기는 다음 단계).
+- **뉴스**: 5분마다 주도센터에 보이는 종목(상한 `news.max_targets` 60) + 카드·종목 줄을 누르면 그 종목들(종목별 `news.cache_min` 5분 캐시). 키가 없으면 '뉴스: 키 없음', 공시 키가 없으면 '공시: 키 없음'(앱은 정상).
+- **화면**: 오른쪽 탭 [뉴스·공시](선택 카드·종목의 재료 기간 공시(분류 색·[정정]·★중요·코멘트)와 뉴스, 링크는 브라우저) [분류 필요] [공시 피드](오늘 universe 공시 최신순, 분류 필터·주도센터 종목만·중요만 보기, 두 번 클릭 DART 뷰어). 배지 '재료'(초록)·'악재'(빨강), 툴팁에 공시 제목. 상태줄 끝에 '공시 HH:MM'·'뉴스 HH:MM · 오늘 N회'.
+- **밤** `job disclosures [--date YYYYMMDD]`: 그날 전체 쪽(seen_src night/manual, 알림 없음), 정기공시 → finance_refresh, 21일 지난 뉴스 삭제. 12/10 실측: 597건 7쪽, 상세 57건, DART 64회, 13초.
 
 ### 밤 20:30 (`job nightly`, 약 5~10분, 계획)
 1. 당일 일봉 추가: 전 종목을 ka10095로 100개씩 묶어 조회(시·고·저·종·거래량·거래대금, 약 26회) → daily_bars. 기준가가 저장된 전일 종가와 다르면(액면분할·증자 등) 그 종목만 ka10081 수정주가로 3년치 다시 받기.
@@ -303,7 +328,7 @@ Trading/
    - **7단계 메모(조건검색)**: ka10171(CNSRLST)·ka10173(CNSRREQ)은 앱의 `RealtimeClient` 연결 하나에 함께 실어 보낸다. 조건검색용 WebSocket을 따로 열지 않는다(같은 앱키 두 번째 LOGIN은 앞 연결을 끊음, 0장). 다시 접속할 때 0J·0B 구독과 함께 조건검색 등록도 복원한다.
    - 풀 안 차트① 정렬과 구독 우선순위의 차트① 부분은 `highs.sort_key`를 쓴다(역사적 > N년 > 근접, 같은 등급이면 오늘 돌파 > 돌파 유지 > 근접).
 5. 뉴스 21일 지난 것 삭제, 3년 넘은 일봉 삭제, VACUUM은 주 1회.
-6. 재무 갱신(`job finance`): 주 1회(그 주 마지막 장 운영일 밤, auto night) + (5단계) 장중 정기공시(사업·반기·분기보고서, 감사보고서) 발견 종목만.
+6. 재무 갱신(`job finance`): 주 1회(그 주 마지막 장 운영일 밤, auto night) + 다른 밤은 `job finance --queued`(정기공시(사업·반기·분기보고서, 감사보고서)를 본 종목만, 성공하면 대기에서 뺌. 전체 실행이 성공하면 대기 모두 끝, 2026-12-10).
 
 ### 최초 설치 (`job backfill`, 1회, 약 40분)
 ka10099 → 보통주(약 2,570종목)마다 ka10081(3년) + ka10083(상장 이후) → 고가 계단·chart_stats 계산을 종목별 한 트랜잭션으로 저장 → (다음 단계) 오늘 테마 구성으로 지난 3개월 날짜별 테마 순위를 거꾸로 계산해 is_estimated=1로 저장 → DART 재무·감사의견 첫 수집.
@@ -341,7 +366,7 @@ ka10099 → 보통주(약 2,570종목)마다 ka10081(3년) + ka10083(상장 이�
 kt로 시작하는 주문 API는 허용 목록에 없고 client가 차단한다.
 
 DART(OpenAPI)·네이버는 키움이 아니므로 별도로 정리:
-- DART: `list.json`(공시검색: bgn_de, end_de, page_no, page_count=100, sort=date, 5단계).
+- DART: 아래 표. 네이버: 아래 '네이버 뉴스 검색'.
 
 ### DART OpenAPI (opendart.fss.or.kr 공식 개발가이드 2026-12-08 확인 + 실제 응답)
 공통: `https://opendart.fss.or.kr/api/<이름>`, GET, UTF-8. 입력 `crtfc_key`(인증키 40자, 필수, **URL 쿼리에 들어가므로 가림 필수**). JSON 응답은 `status`·`message`·`list`.
@@ -355,7 +380,27 @@ DART(OpenAPI)·네이버는 키움이 아니므로 별도로 정리:
 - **실제 응답(2026-12-08, 삼성전자 2025 사업보고서·2026 3분기, check_dart.py)**: account_nm은 유동자산·비유동자산·자산총계·유동부채·비유동부채·부채총계·**자본금**·이익잉여금·**자본총계**·**매출액**·**영업이익**·법인세차감전 순이익·**당기순이익(손실)**·총포괄손익(CFS·OFS 각 한 벌). 당기순이익은 이름 뒤에 '(손실)'이 붙어 앞부분으로 찾는다. 금액은 '43,601,051,000,000' 같은 쉼표 문자열(원). 감사의견 응답은 당기·전기·전전기가 각각 2줄씩 같은 값으로 왔다(연결·별도 구분 필드는 없음), adt_opinion '적정의견', emphs_matter '해당사항 없음'. **현대차(005380)·대한항공(003490) 2025 사업보고서는 status 000인데 6줄 모두 bsns_year '-', adtor '-', adt_opinion null**로 왔다(DART가 그 보고서의 감사의견 표를 정형화하지 못한 경우로 보임) → '감사의견 없음'(재무 확인 불가, 통과)으로 둔다.
 - **상태 코드**: 000 정상, 010 등록되지 않은 키, 011 사용할 수 없는 키, 012 접근할 수 없는 IP, 013 조회된 데이터 없음, 014 파일 없음, 020 요청 제한 초과, 021 회사 수 초과(최대 100건), 100 필드 값 부적절, 101 부적절한 접근, 800 시스템 점검, 900 정의되지 않은 오류, 901 개인정보 보유기간 만료 키. → client: 013은 빈 결과, 020은 바로 멈춤, 010/011/012/901은 인증 오류, 800/900·HTTP 5xx·연결 오류는 2초 쉬고 최대 3번 다시.
 - **호출 제한**: 가이드에는 status 020 설명의 "일반적으로는 20,000건 이상의 요청에 대하여 이 에러 메시지가 발생" 한 줄뿐이다(하루 기준인지·분당 제한·다중회사 1회가 몇 건인지는 적혀 있지 않음, FAQ '오픈API 이용한도' 본문은 자동으로 열리지 않아 확인 못 함). 그래서 0.2초 간격(분당 최대 300)으로 부르고, 하루 수를 api_usage에 세어 10,000(절반)에서 멈춘다.
-- 네이버: `/v1/search/news.json`(query=종목명, display=10, sort=date).
+
+**공시(5단계, 공식 개발가이드 2026-12-10 확인 + 실제 응답)**
+
+| API | 입력값(우리가 넣을 값) | 응답 필드(쓰는 것) | 쓰는 곳 |
+| --- | --- | --- | --- |
+| list.json(공시검색, DS001) | bgn_de·end_de(YYYYMMDD; corp_code 없으면 3개월 이내), **corp_cls 한 값(Y 유가·K 코스닥)**, page_no, page_count(최대 100). last_reprt_at 기본 N, sort date·sort_mth desc 기본 | status, total_count, total_page, list[corp_cls, corp_name, corp_code, stock_code, report_nm, rcept_no, flr_nm, rcept_dt, rm] | disclosures, 60초·시작·밤 |
+| piicDecsn.json(유상증자 결정, DS005) | corp_code, bgn_de·end_de(**최초 접수일 기준** → 정정공시는 365일 전부터 찾고 rcept_no 일치 줄, 없으면 마지막 줄) | ic_mthn(증자방식), nstk_ostk_cnt(신주 보통주), bfic_tisstk_ostk(증자 전 보통주 총수), fdpp_fclt·bsninh·op·dtrp·ocsa·etc(조달 목적별 금액). **증자 금액·발행가 필드는 없다** → 규모 = 신주 / 증자 전 주식수 | detail(method, shares, ratio_pct, fund) |
+| cvbdIsDecsn.json(CB) / bdwtIsDecsn.json(BW) | 같음 | bd_fta(권면총액), cv_prc / ex_prc, cvisstk_tisstk_vs / nstk_isstk_tisstk_vs(주식총수 대비 %), bdis_mthn, act_mktprcfl_cvprc_lwtrsprc(리픽싱 최저) | detail(amount, price, shares_pct, method) |
+| tsstkAqDecsn.json(자기주식 취득) | 같음 | aqpln_prc_ostk(취득예정 금액), aqpln_stk_ostk(주식수), aq_mth, aqexpd_bgd~edd | detail(amount, shares, method, period) |
+| document.xml(공시서류원본, DS001) | rcept_no | **ZIP**(안에 HTML 비슷한 XML, meta는 euc-kr이지만 실제 UTF-8). 공급계약은 DS005 API가 없어 표에서 '1. 판매ㆍ공급계약 내용' 뒤 계약금액(총액), 최근 매출액, 매출액 대비(%), 계약상대, 계약기간 시작·종료일을 글자 라벨로 찾는다(2026-12-10 실제 원문 2건으로 확인, tests/fixtures/dart_contract_doc.xml) | detail(amount, recent_sales, sales_pct, party, start, end) |
+
+- 실측(2026-12-10): **total_count는 항목 수**(가이드는 '총 페이지 수'로 잘못 적음; 유가 286건 3쪽, 코스닥 311건 4쪽). report_nm 끝에 공백과 '(…)' 비고가 붙기도 한다. 숫자는 쉼표 문자열, 없으면 '-'. 자회사 공시('자회사의 주요경영사항')는 DS005 상세가 비어 있다(→ '원문 확인 못 함'). 상세는 그 유형 새 공시일 때만 1회. 뷰어 `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=<rcept_no>`.
+
+### 네이버 뉴스 검색 (5단계, config `news.provider`)
+| 공급자 | 주소·헤더 | 확인 |
+| --- | --- | --- |
+| apihub(기본) | `GET https://naverapihub.apigw.ntruss.com/search/v1/news`, X-NCP-APIGW-API-KEY-ID·X-NCP-APIGW-API-KEY | ncloud 공식 문서(2026-11-24판) 확인 + 실제 응답(2026-12-10 check_naver.py: 삼성전자 20건 중 제목에 종목명 4건) |
+| developers | `GET https://openapi.naver.com/v1/search/news.json`, X-Naver-Client-Id·X-Naver-Client-Secret | **미확인**(문서를 자동으로 읽지 못함). 쓰려면 check_naver.py로 확인 |
+
+- 입력 query(종목명), display 1~100(우리 20), start 1~1000, sort date. 응답 items[title(<b> 강조), originallink, link, description, pubDate 'Thu, 10 Dec 2026 19:16:00 +0900']. 오류 400 SE01~SE06·404 SE05·500 SE99, 게이트웨이 401·403(인증 → 그날 멈춤)·429(한도 → 그날 멈춤). 검색 API 하루 25,000회.
+- 키 .env `NAVER_CLIENT_ID`·`NAVER_CLIENT_SECRET`(두 공급자 같은 이름). title의 태그를 떼고 엔티티를 풀고, 제목에 종목명이 든 기사만 title·link·pub_at 저장(description 버림, 요약 없음).
 
 ## 5. 호출 수 계산
 
@@ -383,20 +428,21 @@ DART(OpenAPI)·네이버는 키움이 아니므로 별도로 정리:
 ### DART (키당 하루 약 20,000건)
 | 항목 | 하루 |
 | --- | --- |
-| list.json 장중 1분 | 391 (+ 1분에 100건 넘는 경우 다음 쪽) |
-| 장 전 밤사이 훑기 | 1~5 |
+| list.json 60초 × 유가·코스닥 2 (앱이 켜진 08:10~16:00 약 470분) | 약 950 (+ 새 건수가 한 쪽 넘는 경우 다음 쪽) |
+| 앱 시작(직전 거래일~오늘 전체) + 밤 `job disclosures`(그날 전체) | 약 15 + 약 7 |
+| 상세(유상증자·CB·BW·자기주식 취득·공급계약 원문, 그 유형 새 공시만) | 약 60 (12/10 실측 57) |
 | 재무 주 1회(fnlttMultiAcnt 100개씩 × 9종: 사업보고서 올해·작년·재작년 + 3분기·반기·1분기 올해·작년) + corpCode 1 | 약 235 (해당 날만) |
 | 감사의견(회사 1개씩. 처음엔 전체 약 2,500, 그 뒤엔 최근 사업보고서 rcept_no가 바뀐 종목만) | 평소 0~수십, 3~4월 주간 실행에 최대 약 2,500 |
-| 합계 | **평소 약 450, 가장 많은 날 약 3,100 → 한도의 16% 이하** |
+| 합계 | **평소 약 1,050, 가장 많은 날 약 3,700 → 멈춤선 10,000 안** |
 
 ### 네이버 뉴스 (하루 25,000회)
 | 항목 | 하루 |
 | --- | --- |
-| 후보 뉴스: 5분마다 최대 150종목 × 78회(6.5시간) | 11,700 |
-| 클릭 시 검색(5분 캐시) | 약 500 |
-| 합계 | **약 12,200 → 한도의 49%** |
+| 주도센터 종목: 5분마다 최대 60종목 × 94회(08:10~16:00) | 최대 5,640 (보통 대장·주도 구성 20~40종목이라 약 3,000) |
+| 클릭 시 검색(종목별 5분 캐시) | 약 500 |
+| 합계 | **최대 약 6,100 → 한도의 25%** |
 
-- 안전장치: api_usage가 23,000을 넘으면 뉴스 검색을 멈추고 재료 판정은 DART 공시만 쓴다. 5분 주기에서 감당할 수 있는 종목 수 상한은 23,000 ÷ 78 ≈ 290이므로 config 기본값 150은 여유가 있다.
+- 안전장치: api_usage('naver')가 `news.stop_at` 23,000을 넘으면 그날 뉴스 검색을 멈춘다(재료 판정은 기본 DART 공시만).
 
 ## 6. config.yaml 주요 항목(기본값)
 
@@ -417,12 +463,19 @@ ui: {always_on_top: true, alerts: true, sound: true, show_three_beat_badge: fals
 # schedule에 추가: premarket_open "08:00", rank_start "09:01", watch_until "09:30", close_grace_sec 60, closed_poll_min 5, ui_batch_ms 200
 three_beat: {m2_days: 490, near_ratio: 0.95, min_history_days: 490, recent_break_days: 10, gc_short: 5, gc_long: 20, gc_within: 3, vol_mult: 2.0, vol_avg_days: 20, value_min_krw: 10000000000, list_threshold: 20}
 pool: {max: 400, m2_ratio: 0.85, gc_gap: 1.10, recent_theme_days: 5}
-news: {daily_limit: 25000, stop_at: 23000, max_targets: 150, keep_days: 21, use_for_score: false}  # 약관 확인 전까지 재료 판정은 DART만
+news: {provider: apihub, min_interval_sec: 0.2, retry_sleep_sec: 2, retry_max: 3, timeout_sec: 10, poll_min: 5, cache_min: 5,
+       max_targets: 60, display: 20, stop_at: 23000, keep_days: 21}
 dart: {base_url: "https://opendart.fss.or.kr/api", min_interval_sec: 0.2, retry_sleep_sec: 2, retry_max: 3, timeout_sec: 20,
        daily_limit: 20000, stop_ratio: 0.5, corp_code_refresh_days: 7, multi_batch: 100}   # 하루 10,000회에서 멈춤
 finance: {capital_impair_min_ratio: 0.0}   # 잠식률이 이 값보다 크면 탈락(0.0 = 조금이라도 잠식이면, 0.5로 바꿀 수 있음)
-backfill에 추가: new_listing_max 50   # job daily가 일봉 없는 새 종목을 한 번에 백필하는 수
-materials: {good: [...], bad: [...], hold: [...]}   # spec 3장 분류 키워드
+backfill에 추가: new_listing_max 50, adj_redo_max 20   # job daily가 한 번에 백필하는 새 종목·수정주가 바뀐 종목 수
+material: {poll_sec: 60, corp_cls: [Y, K], max_pages_live: 5, max_pages_all: 30, use_news: false,
+           rules: [{name, cat: good|hold|bad|none, any: [...], not: [...], status, periodic, detail: piic|cb|bw|tsstk|contract}, ...]}
+alert: {enabled: true, hours: ["08:00", "16:00"], contract_sales_pct: 10, dilution_mcap_pct: 10, mute_shortcut: "Ctrl+Shift+M",
+        sounds: {good: {mac: Glass, win: SystemAsterisk}, hold: {mac: Pop, win: SystemDefault},
+                 bad: {mac: Basso, win: SystemHand}, status: {mac: Sosumi, win: SystemExclamation}}}
+comment: {templates: {contract, piic, cb, bw, tsstk, theme, state, past, past_none}, past_min_n: 5, size_edges: [10, 30],
+          banned_words: [매수, 매도, 사라, 팔아, ...]}   # 틀에 금지어가 있으면 config 오류
 ```
 
 ## 7. 실제 응답으로 확인할 것 (scripts/check_*.py)
@@ -443,7 +496,9 @@ materials: {good: [...], bad: [...], hold: [...]}   # spec 3장 분류 키워드
 6. 0J 지수 구독이 100개 한도에 들어가는지, 101개째 등록 시 오류 응답.
 7. ~~ka10001 재무 필드가 실제로 어떤 값으로 오는지~~ **완료(2026-12-06, check_stock_info.py)**: 필드 이름은 명세 표와 맞음. 현재가·고저가·상하한가·거래량·시가총액(억원)·자본금(억원)이 ka10095와 같음. 매출·영업이익·순이익은 억원, 최근 한 해치. 상장주식(flo_stk)·유통주식(dstr_stk)·ka10095 주식수(stkcnt)는 천주 단위(명세와 다름, 주식수×현재가 = 시가총액으로 확인).
 8. ka10051 종합 행의 업종코드 형식: **KRX면 `001`·`101`(2026-12-06)**. 장중 갱신 주기는 아직 확인 안 함(월요일 장중).
-9. 네이버 약관에서 뉴스 건수를 재료 판정에 써도 되는지: 사람이 원문 확인 후 `news.use_for_score`를 true로 바꿀지 결정(기본 false, 그때까지 재료 판정은 DART 공시만, 뉴스는 화면 표시만).
+9. 네이버 약관에서 뉴스 건수를 재료 판정에 써도 되는지: 사람이 원문 확인 후 `material.use_news`를 true로 바꿀지 결정(기본 false, 그때까지 재료 판정은 DART 공시만, 뉴스는 화면 표시만).
+15. **공시 분류·쪽 넘김(2026-12-10, check_disclosures.py)**: 12/10 유가 286·코스닥 311건. 호재 38(공급계약 30·소각 3·자기주식 취득 3·신탁 2), 보류 56, 악재 24, 없음 479. list.json은 rcept_no 순이 아님(4장). 분류는 링크를 열어 사람이 확인. 공급계약 원문 표 파서는 실제 2건(인바이오 등)으로 확인. 앱 실제 실행(19:19): 시작 수집 437건(알림 없음), 우리 종목 alerts 106건 중 중요 34건, 뉴스 78건 저장, 오류 없음.
+16. **네이버 apihub(2026-12-10, check_naver.py)**: 키 정상, 삼성전자 20건 중 제목에 종목명 4건(나머지는 본문에만 있는 기사). developers 공급자는 미확인.
 
 10. 같은 앱키의 토큰·WebSocket 중복 동작 **완료(2026-12-06, check_token_session.py)**: 0장 '같은 앱키' 항목.
 11. 0B·0J 실시간 수신(필드 값·단위, 끊김 복구)은 장중에만 확인된다. 월요일 장중 확인 항목.
