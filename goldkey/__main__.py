@@ -246,6 +246,9 @@ async def _close_job(args: argparse.Namespace) -> int:
                           + f" · 대상 {r.targets} · 처리 {r.done} · 이미 채움 {r.skipped_done} · 새 봉 {r.new_bars} · "
                           f"정규장 종가로 고침 {r.fixed_bars} · 지표 다시 계산 {r.recomputed} · 실패 {len(r.failed)} · "
                           f"키움 호출 {r.calls}회 · {r.seconds / 60:.1f}분")
+                    if client.rate_limited:
+                        print(f"키움 호출 한도 오류(429·1700~1702) {client.rate_limited}번 · 간격 최대 "
+                              f"{client.max_interval_seen:.3f}초 · 끝날 때 {client.interval:.3f}초")
                     if r.retried:
                         print(f"첫 바퀴 실패 {r.retried}종목을 다시 받음 · 그중 성공 {r.retried_ok}")
                     if r.failed:

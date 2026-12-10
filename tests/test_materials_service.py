@@ -52,13 +52,15 @@ def make(store, fake, *, now, news=None, cfg=None):
     return svc, alerts, clock
 
 
-async def test_startup_records_without_alert_then_live_alerts_once(store):
+async def test_startup_summary_once_then_live_alerts_once(store):
     fake = FakeDart()
     fake.set_list("Y", [item("20261210800001", title="무상증자결정")])
     svc, alerts, clock = make(store, fake, now=datetime(2026, 12, 10, 8, 10, tzinfo=KST))
     await svc.startup()
-    assert alerts == [] and svc.disc_status.startswith("공시 08:10 (시작 때 수집 1건)")
-    assert store.disclosures(codes=["000001"])[0]["important"] == 1          # 기록은 함(중요, 알림 안 함)
+    assert alerts == [("장 마감 뒤 중요 공시 1건", "가 무상증자결정", "disc_overnight_hold")]   # 개별 대신 요약 1번
+    assert svc.disc_status.startswith("공시 08:10 (시작 때 수집 1건)")
+    assert store.disclosures(codes=["000001"])[0]["important"] == 1
+    alerts.clear()
     assert svc.marks["000001"].has_material
     fake.set_list("Y", [item("20261210800002", title="단일판매ㆍ공급계약체결"),
                         item("20261210800003", code="000002", title="특허권취득"),
@@ -150,3 +152,75 @@ def test_reclassify_rebuilds_only_unnotified_alerts(store):
     e = store.alert_row("E")
     assert (e["kind"], e["reasons"]) == ("status", ["visible", "status"])    # 보이던 종목 → ①④ 이어받음
     assert store.alert_row("F")["comment"] == "옛 코멘트"                    # 분류가 안 바뀐 공시는 손대지 않음
+
+
+async def test_startup_fills_alerts_for_night_saved_disclosures_after_context_ready(store):
+    """밤 job disclosures가 먼저 저장한 공시(alerts 없음)도 앱 시작 때 문맥이 준비된 뒤 판정·코멘트, 요약 알림 1번."""
+    from goldkey.app import materials as mm
+
+    def disc(no, code, title, cat, rule, dt="2026-12-09", seen="2026-12-09T20:35:00+09:00", src="night"):
+        return {"rcept_no": no, "corp_code": "1", "code": code, "corp_name": {"000001": "가", "000002": "나"}[code],
+                "corp_cls": "Y", "report_nm": title, "rcept_dt": dt, "flr_nm": "", "rm": "",
+                "first_seen_at": seen, "seen_src": src, "category": cat, "rule": rule}
+    store.add_disclosures([
+        disc("N1", "000001", "단일판매ㆍ공급계약체결", "good", "공급계약 체결"),
+        disc("N2", "000001", "감자결정", "bad", "감자"),
+        disc("N3", "000002", "특허권취득", "good", "특허 취득"),                         # 안 보이는 종목 → 중요 아님
+        disc("N4", "000001", "임원ㆍ주요주주특정증권등소유상황보고서", "none", "결과·상황·변동 보고"),
+        disc("OLD", "000001", "무상증자결정", "hold", "무상증자", seen="2026-12-09T14:00:00+09:00", src="live"),  # 기간 전
+        disc("DONE", "000001", "주식소각결정", "good", "주식 소각", seen="2026-12-09T16:00:00+09:00", src="live")])
+    store.save_alert("DONE", "000001", kind="good", important=True, reasons=["visible"], comment="어제 앱",
+                     notified=True, muted=False)
+
+    class SlowCtx(Ctx):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def context_ready(self):
+            self.calls += 1
+            return self.calls >= 3
+
+    alerts = []
+    ctx = SlowCtx()
+    now = datetime(2026, 12, 10, 8, 12, tzinfo=KST)
+    svc = MaterialService(store, Config(), dart=None, news=None, ctx=ctx, alert=lambda *a: alerts.append(a),
+                          now=lambda: now)
+    slept = []
+
+    async def fast_sleep(sec):
+        slept.append(sec)
+    orig = mm.asyncio.sleep
+    mm.asyncio.sleep = fast_sleep
+    try:
+        await svc.startup()
+    finally:
+        mm.asyncio.sleep = orig
+    assert ctx.calls >= 3 and slept                                          # 문맥 준비를 기다림
+    assert alerts == [("장 마감 뒤 중요 공시 2건", "가 감자결정, 가 단일판매ㆍ공급계약체결", "disc_overnight_bad")]
+    rows = {r["rcept_no"]: r for r in store.disclosures(since=datetime(2026, 12, 9).date())}
+    assert rows["N1"]["important"] == 1 and rows["N2"]["important"] == 1 and rows["N3"]["important"] == 0
+    assert rows["N1"]["comment"] and rows["N4"]["alert_kind"] is None and rows["OLD"]["alert_kind"] is None
+    assert rows["DONE"]["comment"] == "어제 앱"                                # 이미 있던 기록은 그대로
+    assert store.alert_row("N1")["notified"] == 1 and store.alert_row("N3")["notified"] == 0
+    alerts.clear()
+    await svc.startup()                                                       # 다시 켜도 요약은 또 안 남
+    assert alerts == []
+
+
+def test_summary_caps_at_five_and_respects_hours(store):
+    from goldkey.logic.material import Importance
+    alerts = []
+    clock = {"now": datetime(2026, 12, 10, 8, 30, tzinfo=KST)}
+    svc = MaterialService(store, Config(), dart=None, news=None, ctx=Ctx(), alert=lambda *a: alerts.append(a),
+                          now=lambda: clock["now"])
+    rows = [({"rcept_no": f"R{i}", "code": "000001", "corp_name": f"종목{i}", "report_nm": "특허권취득",
+              "first_seen_at": f"2026-12-09T2{i}:00:00+09:00"}, Importance(True, "good", ("visible",), False))
+            for i in range(7)]
+    assert svc.summarize(rows)
+    title, body, kind = alerts[0]
+    assert title == "장 마감 뒤 중요 공시 7건" and body.count("특허권취득") == 5 and body.endswith("외 2건")
+    assert kind == "disc_overnight_good"
+    clock["now"] = datetime(2026, 12, 10, 17, 0, tzinfo=KST)                  # alert.hours 밖: 요약 없음
+    alerts.clear()
+    assert not svc.summarize(rows) and alerts == []

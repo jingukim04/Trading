@@ -817,6 +817,10 @@ class Store:
                 (kind, int(important), json.dumps(list(reasons)), comment, now_iso(), rcept_no))
         return cur.rowcount == 1
 
+    def mark_alerts_notified(self, rcept_nos: Iterable[str]) -> None:
+        with self.conn:
+            self.conn.executemany("UPDATE alerts SET notified = 1 WHERE rcept_no = ?", [(x,) for x in rcept_nos])
+
     def delete_unnotified_alert(self, rcept_no: str) -> bool:
         with self.conn:
             cur = self.conn.execute("DELETE FROM alerts WHERE rcept_no = ? AND notified = 0", (rcept_no,))

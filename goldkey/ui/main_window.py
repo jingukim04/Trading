@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from goldkey import platform_utils
+from goldkey.app.materials import OVERNIGHT_PREFIX
 from goldkey.app.state import Snapshot
 from goldkey.clock import now_kst
 from goldkey.config import ROOT, Config, load_config
@@ -318,7 +319,9 @@ class MainWindow(QMainWindow):
                 status = " · ".join(x for x in (self.snap.disc_status, self.snap.news_status) if x)
                 self.news.show_codes(self.store, codes, names, since, status)
             elif self.side.currentWidget() is self.feed:
-                self.feed.reload(self.store, now.date(), self._center_codes())
+                since = period_start(now, self.cfg.schedule.close, self.cfg.market.holidays)
+                open_at = datetime.combine(now.date(), self.cfg.schedule.open, now.tzinfo)
+                self.feed.reload(self.store, since, now, self._center_codes(), open_at)
         except Exception:      # 화면 갱신 실패로 창이 멈추지 않게
             logging.getLogger("goldkey.ui").exception("재료 패널 갱신 실패")
 
@@ -330,6 +333,12 @@ class MainWindow(QMainWindow):
     def on_alert(self, title: str, body: str, kind: str) -> None:
         if self.chk_alert.isChecked():
             platform_utils.notify(title, body)
+        overnight = kind.startswith(OVERNIGHT_PREFIX)
+        if overnight:                       # 시작 때 '장 마감 뒤 중요 공시 N건' 요약: 피드를 장 마감 뒤·중요만으로 연다
+            kind = "disc_" + kind.removeprefix(OVERNIGHT_PREFIX)
+            self.side.setCurrentWidget(self.feed)
+            self._refresh_materials(force=True)
+            self.feed.show_overnight_important()
         if self.chk_sound.isChecked():
             snd = self.cfg.alert.sounds.get(kind.removeprefix("disc_")) if kind.startswith("disc_") else None
             if snd:

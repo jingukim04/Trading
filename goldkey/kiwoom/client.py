@@ -2,6 +2,8 @@
 
 - 호출 사이 최소 0.25초 간격(config.kiwoom.min_interval_sec)
 - HTTP 429 또는 return_code 1700~1702면 2초 쉬고 최대 3번 다시 시도
+- 그 한도 오류가 adaptive_window_sec(60초) 안에 adaptive_hits(2)번 이상이면 간격을 ×adaptive_factor(1.5, 최대 1.0초)로
+  늘리고, 한도 오류 없이 adaptive_recover_calls(100)번 부르면 adaptive_recover_step(0.05초)씩 되돌린다(최소 간격 아래로는 안 감)
 - cont-yn / next-key 연속조회
 - 토큰은 처음 호출 때 받고, 만료 1시간 전에 새로 받는다
 - 허용 목록(ENDPOINTS)에 있는 조회 API만 보낸다. kt로 시작하는 주문 API는 막는다.
@@ -90,6 +92,11 @@ class KiwoomClient:
         self._throttle_lock = asyncio.Lock()
         self._last_sent: float | None = None
         self.request_count = 0
+        self.interval = config.min_interval_sec      # 지금 호출 간격(한도 오류가 이어지면 늘어남)
+        self.max_interval_seen = config.min_interval_sec
+        self.rate_limited = 0                         # 한도 오류(429·1700~1702) 받은 수
+        self._limit_hits: list[float] = []
+        self._ok_streak = 0
 
     # ----- 거래소 구분 -----
     @property
@@ -210,7 +217,7 @@ class KiwoomClient:
     async def _throttle(self) -> None:
         async with self._throttle_lock:
             if self._last_sent is not None:
-                wait = self._last_sent + self._cfg.min_interval_sec - self._clock()
+                wait = self._last_sent + self.interval - self._clock()
                 if wait > 0:
                     await self._sleep(wait)
             self._last_sent = self._clock()
@@ -230,13 +237,40 @@ class KiwoomClient:
             else:
                 result = self._interpret(api_id, http_resp)
                 if isinstance(result, _Response):
+                    self._on_ok()
                     return result
                 last_reason = result
+                self._on_rate_limited(api_id)
             if attempt < attempts:
                 log.warning("[%s] %s → %.1f초 뒤 다시 시도 (%d/%d)", api_id, last_reason,
                             self._cfg.retry_sleep_sec, attempt, self._cfg.retry_max)
                 await self._sleep(self._cfg.retry_sleep_sec)
         raise KiwoomError(f"{self._cfg.retry_max}번 다시 시도했지만 실패: {last_reason}", api_id=api_id)
+
+    def _on_rate_limited(self, api_id: str) -> None:
+        """한도 오류(429·1700~1702). 최근 창 안에 adaptive_hits번 이상이면 간격을 늘린다."""
+        c = self._cfg
+        now = self._clock()
+        self.rate_limited += 1
+        self._ok_streak = 0
+        self._limit_hits = [t for t in self._limit_hits if now - t <= c.adaptive_window_sec] + [now]
+        if len(self._limit_hits) >= c.adaptive_hits and self.interval < c.adaptive_max_sec:
+            old = self.interval
+            self.interval = min(c.adaptive_max_sec, round(self.interval * c.adaptive_factor, 3))
+            self.max_interval_seen = max(self.max_interval_seen, self.interval)
+            self._limit_hits = [now]          # 늘린 뒤에는 다시 창을 셈
+            log.warning("[%s] 호출 한도 오류가 이어져 간격 %.3f → %.3f초", api_id, old, self.interval)
+
+    def _on_ok(self) -> None:
+        c = self._cfg
+        if self.interval <= c.min_interval_sec:
+            return
+        self._ok_streak += 1
+        if self._ok_streak >= c.adaptive_recover_calls:
+            self._ok_streak = 0
+            old = self.interval
+            self.interval = max(c.min_interval_sec, round(self.interval - c.adaptive_recover_step, 3))
+            log.info("호출 한도 오류 없이 %d번: 간격 %.3f → %.3f초", c.adaptive_recover_calls, old, self.interval)
 
     def _interpret(self, api_id: str, resp: httpx.Response) -> _Response | str:
         """성공이면 _Response, 다시 시도할 오류면 사유 문자열, 아니면 예외."""

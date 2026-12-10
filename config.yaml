@@ -17,6 +17,14 @@ kiwoom:
   auth_error_codes: [8005, 8031, 8103]  # 토큰 무효·만료 코드(키움 공식 SDK 기준). 오면 토큰을 새로 받고 한 번 다시 호출
   ws_ping_timeout_sec: 90         # 실시간 연결에서 이 시간 동안 아무것도 안 오면 끊긴 것으로 보고 다시 접속
   ws_backoff_max_sec: 30          # 다시 접속 간격 최대(2·4·8…초)
+  # 호출 한도(429·1700~1702)가 60초 안에 2번 이상이면 간격 ×1.5(최대 1.0초), 한도 없이 100번 부르면 0.05초씩 되돌림
+  # (min_interval_sec 아래로는 안 감). 2026-12-09·10 밤 job daily에서 2,600회 중 62·74번 429
+  adaptive_hits: 2
+  adaptive_window_sec: 60
+  adaptive_factor: 1.5
+  adaptive_max_sec: 1.0
+  adaptive_recover_calls: 100
+  adaptive_recover_step: 0.05
 
 paths:
   db: data/market.db              # 프로젝트 폴더 기준 상대 경로

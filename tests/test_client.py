@@ -262,3 +262,59 @@ def test_embedded_code_formats():
     assert embedded_code("인증 실패[8005:Token이 유효하지 않습니다]") == 8005
     assert embedded_code("login failed CODE=8031") == 8031
     assert embedded_code("정상") is None
+
+
+async def test_interval_grows_when_rate_limits_repeat_and_recovers_slowly(server, fake_time):
+    cfg = KiwoomConfig(adaptive_recover_calls=3, adaptive_recover_step=0.05)
+    c = make_client(server, fake_time, config=cfg)
+    try:
+        server.add("ka10001", {"return_msg": "too many"}, status=429)
+        server.add("ka10001", OK)
+        await c.call("ka10001", {"stk_cd": "005930"})
+        assert c.interval == 0.25 and c.rate_limited == 1                 # 한 번은 그대로
+        server.add("ka10001", {"return_code": 1700, "return_msg": "초과"})
+        server.add("ka10001", OK)
+        await c.call("ka10001", {"stk_cd": "005930"})
+        assert c.interval == 0.375 and c.rate_limited == 2                # 60초 안에 2번 → ×1.5
+        fake_time.sleeps.clear()
+        server.add("ka10001", OK)
+        await c.call("ka10001", {"stk_cd": "005930"})
+        server.add("ka10001", OK)
+        await c.call("ka10001", {"stk_cd": "005930"})
+        assert fake_time.sleeps and abs(fake_time.sleeps[-1] - 0.375) < 1e-9   # 늘어난 간격으로 기다림
+        assert c.interval == 0.325                                         # 한도 없이 3번 → 0.05 되돌림
+        for _ in range(9):
+            server.add("ka10001", OK)
+            await c.call("ka10001", {"stk_cd": "005930"})
+        assert c.interval == 0.25 and c.max_interval_seen == 0.375        # 최소 간격 아래로는 안 감
+    finally:
+        await c.aclose()
+
+
+async def test_interval_caps_and_spaced_rate_limits_do_not_grow(server, fake_time):
+    c = make_client(server, fake_time, config=KiwoomConfig(adaptive_max_sec=0.5))
+    try:
+        for _ in range(3):
+            for _ in range(3):
+                server.add("ka10001", {"return_msg": "too many"}, status=429)
+            server.add("ka10001", OK)
+            await c.call("ka10001", {"stk_cd": "005930"})
+        assert c.interval == 0.5 and c.rate_limited == 9                  # 최대 0.5에서 멈춤
+        c2 = make_client(server, fake_time)
+        for _ in range(2):
+            server.add("ka10001", {"return_msg": "too many"}, status=429)
+            server.add("ka10001", OK)
+            await c2.call("ka10001", {"stk_cd": "005930"})
+            fake_time.advance(61)                                         # 61초 간격 한도 오류는 이어진 게 아님
+        assert c2.interval == 0.25
+        await c2.aclose()
+    finally:
+        await c.aclose()
+
+
+def test_adaptive_config_validation(tmp_path):
+    from goldkey.config import ConfigError, load_config
+    p = tmp_path / "c.yaml"
+    p.write_text("kiwoom: {adaptive_max_sec: 0.1}\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(p)

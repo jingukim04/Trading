@@ -1,6 +1,9 @@
 """재료 수집·판정(앱 작업 스레드 안, Qt 없음). MarketService.run()이 별도 asyncio 작업으로 돌린다.
 
-- DART: 시작 때 직전 거래일~오늘 전체(src=startup, 알림 없음) → 이후 material.poll_sec(60초)마다 오늘 새 공시(src=live).
+- DART: 시작 때 직전 거래일~오늘 전체(src=startup) → 이후 material.poll_sec(60초)마다 오늘 새 공시(src=live).
+- 시작 때 주도센터 문맥(순위·테마)이 준비되면 재료 기간(전 거래일 15:30 이후) 우리 종목 공시 중 alerts가 없는 것
+  (밤 job disclosures·시작 수집이 먼저 저장한 것)에 중요 판정·코멘트를 만들고, 개별 알림 대신 중요 공시 요약 알림 1번
+  ("장 마감 뒤 중요 공시 N건: …", 소리 1번, alert.hours 안일 때). 화면은 공시 피드를 '장 마감 뒤·중요만'으로 연다.
 - 새 공시(우리 종목, none 제외)마다 중요 공시 판정 + 자동 코멘트 → alerts 표. 중요하고 알림 조건이 맞으면 alert 콜백.
 - 네이버: news.poll_min(5분)마다 주도센터에 보이는 종목(대장주 + 주도 테마 구성, 상한 max_targets),
   종목·테마를 누르면 그 종목들(종목별 cache_min 안에는 다시 안 부름).
@@ -28,6 +31,10 @@ from goldkey.news.naver import NaverError, NaverNews, NaverStopped, fetch_for
 log = logging.getLogger("goldkey.materials")
 
 KIND_TEXT = {"good": "호재", "hold": "보류", "bad": "악재", "status": "상태"}
+SEVERITY = ("status", "bad", "hold", "good")          # 요약 알림 소리: 가장 무거운 종류
+OVERNIGHT_PREFIX = "disc_overnight_"                  # 요약 알림 소리 종류 앞붙이(화면이 피드를 엶)
+SUMMARY_MAX = 5
+CONTEXT_WAIT_SEC = 180                               # 시작 때 주도센터 문맥(첫 순위)을 기다리는 최대 시간
 
 
 @dataclass(frozen=True)
@@ -52,6 +59,8 @@ class StockContext:
 class ContextSource(Protocol):
     def material_context(self, code: str) -> StockContext: ...
     def visible_codes(self) -> list[str]: ...
+    # 있으면: 주도센터 문맥(순위·테마)이 준비됐는지. 없으면 바로 준비된 것으로 본다.
+    # def context_ready(self) -> bool: ...
 
 
 Alert = Callable[[str, str, str], None]      # (제목, 내용, 소리 종류 disc_good·disc_hold·disc_bad·disc_status)
@@ -93,19 +102,69 @@ class MaterialService:
         purge = self.store.purge_news((self._now() - timedelta(days=self.cfg.news.keep_days)).isoformat())
         if purge:
             log.info("21일 지난 뉴스 %d건 삭제", purge)
-        if self.collector is None:
-            self.refresh_marks()
-            return
-        today = self._now().date()
-        bgn = previous_trading_day(today, self.cfg.market.holidays)
-        try:
-            res = await self.collector.collect_all(bgn, today, "startup")
-            self.process(res.new, live=False)
-            self._set_disc_status(res, prefix="시작 때 수집")
-        except DartError as exc:
-            log.warning("공시 시작 수집 실패: %s", exc)
-            self.disc_status = f"공시: 오류({type(exc).__name__}), 다음 주기에 다시"
+        if self.collector is not None:
+            today = self._now().date()
+            bgn = previous_trading_day(today, self.cfg.market.holidays)
+            try:
+                res = await self.collector.collect_all(bgn, today, "startup")
+                self._set_disc_status(res, prefix="시작 때 수집")
+            except DartError as exc:
+                log.warning("공시 시작 수집 실패: %s", exc)
+                self.disc_status = f"공시: 오류({type(exc).__name__}), 다음 주기에 다시"
+        await self._wait_context()
+        created = self.fill_missing_alerts()
+        self.summarize(created)
         self.bump()
+
+    async def _wait_context(self) -> None:
+        ready = getattr(self.ctx, "context_ready", None)
+        if ready is None:
+            return
+        loop = asyncio.get_running_loop()
+        end = loop.time() + CONTEXT_WAIT_SEC
+        while not ready() and loop.time() < end and not self._stopping:
+            await asyncio.sleep(1.0)
+        if not ready():
+            log.warning("주도센터 문맥이 %d초 안에 준비되지 않아 그대로 중요 판정", CONTEXT_WAIT_SEC)
+
+    def fill_missing_alerts(self) -> list[tuple[dict, mt.Importance]]:
+        """재료 기간 우리 종목 공시(none 제외) 중 alerts가 없는 것에 중요 판정·코멘트(알림 없음). 만든 (줄, 판정)."""
+        now = self._now()
+        start = mt.period_start(now, self.cfg.schedule.close, self.cfg.market.holidays)
+        out = []
+        for r in sorted(self.store.disclosures(since=start.date(), universe_only=True), key=lambda x: x["first_seen_at"]):
+            if r["category"] == "none" or r.get("alert_kind") is not None:
+                continue
+            if not mt.in_period(disc_from_row(r), start, now):
+                continue
+            v = mt.classify(r["report_nm"], self.cfg.material.rules, piic_method=(r.get("detail") or {}).get("method"))
+            if v.category == "none":
+                continue
+            try:
+                imp, text = self.evaluate(r, v, live=False)
+            except Exception:
+                log.exception("코멘트 계산 실패 %s", r["rcept_no"])
+                continue
+            if self.store.save_alert(r["rcept_no"], r["code"], kind=imp.kind, important=imp.important,
+                                     reasons=imp.reasons, comment=text, notified=False, muted=self.muted):
+                out.append((r, imp))
+        return out
+
+    def summarize(self, created: list[tuple[dict, mt.Importance]]) -> bool:
+        """시작 때 새로 판정한 공시 중 중요한 것이 있으면 요약 알림 1번(소리 1번). 낸 것은 notified=1."""
+        imp_rows = [(r, i) for r, i in created if i.important]
+        a = self.cfg.alert
+        now = self._now()
+        if not imp_rows or not a.enabled or not (a.start <= now.time() < a.end):
+            return False
+        imp_rows.sort(key=lambda ri: (SEVERITY.index(ri[1].kind) if ri[1].kind in SEVERITY else 9,
+                                      ri[0]["first_seen_at"]))
+        kind = imp_rows[0][1].kind
+        shown = [f"{r.get('corp_name') or r['code']} {mt.clean_title(r['report_nm'])}" for r, _ in imp_rows[:SUMMARY_MAX]]
+        more = f" 외 {len(imp_rows) - SUMMARY_MAX}건" if len(imp_rows) > SUMMARY_MAX else ""
+        self._alert(f"장 마감 뒤 중요 공시 {len(imp_rows)}건", ", ".join(shown) + more, OVERNIGHT_PREFIX + kind)
+        self.store.mark_alerts_notified([r["rcept_no"] for r, _ in imp_rows])
+        return True
 
     async def poll_disclosures(self) -> None:
         if self.collector is None:
@@ -130,7 +189,7 @@ class MaterialService:
 
     def process(self, rows: list[dict], *, live: bool) -> list[str]:
         """새 공시(우리 종목, none 제외) → 중요 판정·코멘트 → alerts. 알림을 낸 rcept_no 목록."""
-        uni = self.collector.universe() if self.collector else set()
+        uni = self.collector.universe() if self.collector else {s.code for s in self.store.universe()}
         notified = []
         for r in rows:
             v: mt.Verdict = r.get("_verdict") or mt.classify(r["report_nm"], self.cfg.material.rules)

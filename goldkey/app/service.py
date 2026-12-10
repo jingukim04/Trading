@@ -149,6 +149,10 @@ class MarketService:
                 codes += [m.quote.code for m in c.members]
         return list(dict.fromkeys(codes))
 
+    def context_ready(self) -> bool:
+        """주도센터 문맥(거래대금 상위·테마 카드)이 한 번이라도 만들어졌는지(시작 때 공시 중요 판정을 기다림)."""
+        return bool(self.board.top)
+
     def material_context(self, code: str):
         from goldkey.app.materials import StockContext, chart_state, theme_label
         from goldkey.logic.comment import Peer

@@ -298,10 +298,12 @@ Trading/
 - 실패(rc≠0, 예외)는 `platform_utils.notify`로 알린다. 로그는 `logs/auto-YYYYMMDD.log`와 `logs/launchd-*.log`.
 - **잠들지 않게**: plist가 `caffeinate -d -i -s`(아침, 앱이 떠 있는 동안 화면까지) / `-i -s`(밤)로 감싼다. 앱은 같은 프로세스라 앱이 끝나면 caffeinate도 끝난다. plist `WorkingDirectory`는 프로젝트 폴더(.env·상대 경로).
 - **자동 종료**: `run --auto`로 띄운 앱은 장 운영일 `auto.quit_at`(16:00) 뒤 그날 장 마감 스냅샷이 저장됐으면(없어도 30분 더 지나면) 스스로 닫힌다. 맥이 밤새 깨어 있지 않게 하려는 것. 손으로 켠 앱은 닫히지 않는다.
+- **배터리에서는 밤 작업 중 잠듦(2026-12-10 pmset 로그)**: 19:53 배터리 Idle Sleep → 20:33:30 DarkWake(Power Nap)에 launchd가 밤 작업 시작, caffeinate가 PreventSystemSleep을 만들었지만 20:34:00·20:34:09에 'Maintenance Sleep'으로 다시 잠듦 → 20:49:46 DarkWake, 20:50:26 키보드로 깨어남. 그래서 첫 ka10081이 17분 멈췄다가 깨어난 뒤 ReadTimeout. `caffeinate -s`는 전원 어댑터에 연결됐을 때만 효과가 있고 `-i`는 DarkWake의 Maintenance Sleep을 막지 못한다. 밤 작업 시각에는 전원을 연결해 둔다.
 - **pmset**: `sudo pmset repeat wakeorpoweron MTWRF 08:08:00`(깨우기는 하루 한 번만 가능). 20:30에 맥이 자고 있으면 밤 작업은 깨어난 뒤 돌고, 아침 ①이 빠진 봉을 채운다(약 13분). 전원 연결 시 자동 잠자기 방지를 켜 두면 20:30 작업이 제시간에 돈다.
 
 ### 재료: 공시·뉴스 (5단계, 2026-12-10 구현)
-- **앱 작업 스레드**(`app/materials.py`, MarketService.run 안 별도 asyncio 작업): 시작 때 직전 거래일~오늘 전체(seen_src=startup, 알림 없음) → `material.poll_sec` 60초마다 오늘 새 공시(seen_src=live). 앱이 켜져 있는 동안 계속(auto는 16:00 종료).
+- **앱 작업 스레드**(`app/materials.py`, MarketService.run 안 별도 asyncio 작업): 시작 때 직전 거래일~오늘 전체(seen_src=startup) → `material.poll_sec` 60초마다 오늘 새 공시(seen_src=live). 앱이 켜져 있는 동안 계속(auto는 16:00 종료).
+- **시작 때 장 마감 뒤 공시(2026-12-10)**: 밤 `job disclosures`·시작 수집이 먼저 저장한 공시는 '새 공시'가 아니라 alerts가 안 생겼다. 이제 주도센터 문맥(첫 순위, 최대 180초 기다림)이 준비되면 재료 기간(전 거래일 15:30 이후) 우리 종목 공시(none 제외) 중 alerts가 없는 것에 중요 판정·코멘트를 만들고(개별 알림·소리 없음), 그중 중요한 것이 있으면 요약 알림 1번 "장 마감 뒤 중요 공시 N건: 종목 제목, …(최대 5개, 외 N건)"(소리는 가장 무거운 종류 1번: 상태 > 악재 > 보류 > 호재, `alert.hours` 안일 때). 요약에 넣은 것은 notified=1. 화면은 공시 피드를 '장 마감 뒤만'(전 거래일 15:30 ~ 오늘 09:00)·'중요만 보기'로 연다. 공시 피드는 오늘 접수분이 아니라 재료 기간 전체(전 거래일 15:30 이후)를 보여 주고, 오늘이 아닌 시각은 MM/DD를 붙인다.
 - **쪽 넘김**: list.json은 최신 먼저지만 **rcept_no 순서가 아니다**(2026-12-10 실측: 거래소 …80…·…90…와 금감원 …00…가 섞이고, 유가 286건 중 78곳·코스닥 311건 중 106곳에서 rcept_no가 거꾸로; 마지막 쪽에 rcept_no 20261209…인데 rcept_dt 20261210인 줄도 있음). 그래서 '처음 보는 rcept_no가 한 쪽에 꽉 차면 다음 쪽' 대신 corp_cls마다 **새 건수 = total_count − 오늘 이미 저장한 건수**를 세고, 그만큼 새 rcept_no를 찾을 때까지 쪽을 넘긴다(상한 `material.max_pages_live` 5, 시작·밤은 `max_pages_all` 30). 못 찾은 수는 상태줄·결과에 '못 받은 N건'.
 - **분류**(`logic/material.py`, 규칙은 config `material.rules` 순서대로 첫 일치, 앞의 [기재정정]·[첨부정정] 등은 떼고 correction 표시):
   - none: 결과·상황·변동 보고(소유상황·대량보유·주주명부폐쇄·증권발행실적 등), 정기공시(사업·반기·분기·감사보고서 → finance_refresh)
@@ -419,6 +421,7 @@ DART(OpenAPI)·네이버는 키움이 아니므로 별도로 정리:
 | ka10065 수급 상위 | 하루 4회 × 2(외국인·기관) | 평소 0, 해당 분 8 |
 | 합계 | | **평소 약 11, 가장 많은 분 약 21** |
 
+- **호출 한도 자동 조절(2026-12-10, kiwoom/client.py)**: 429·1700~1702가 `kiwoom.adaptive_window_sec` 60초 안에 `adaptive_hits` 2번 이상이면 간격 ×`adaptive_factor` 1.5(최대 `adaptive_max_sec` 1.0초), 한도 오류 없이 `adaptive_recover_calls` 100번 부르면 `adaptive_recover_step` 0.05초씩 되돌린다(0.25초 아래로는 안 감). 2초 쉬고 3번 다시 시도는 그대로. job daily 끝에 '한도 오류 N번 · 간격 최대 X초'. 실측: 12/9 밤 2,633회 중 62번, 12/10 밤 2,655회 중 74번 429(12/8 밤은 job daily가 아침에 돌아 0). 같은 시각 다른 키움 호출 프로세스는 없었다(키움 MCP 서버만 떠 있고 호출 없음).
 - 우리 간격 규칙(0.25초)의 상한은 1분 240회이므로 평소 약 5%, 가장 많을 때 약 9%만 쓴다. 키움 명세에는 초당 호출 제한 숫자가 없어 이 규칙을 상한으로 보고, 429나 1700~1702가 나오면 재시도 후 30초 주기를 60초로 늘린다.
 - 하루 장중 합계: 11 × 390분 ≈ 4,300회.
 - WebSocket: 종목 98 + 지수 2 = 100(한도 안). REST 호출 수에는 들어가지 않는다.

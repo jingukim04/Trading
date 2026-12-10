@@ -287,3 +287,41 @@ def test_material_badges_panel_feed_and_mute(app, tmp_path):
     w.mute_key.activated.emit()
     assert w.chk_sound.isChecked() is not before
     w.close()
+
+
+def test_overnight_summary_alert_opens_feed_filtered(app, tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    from goldkey import platform_utils
+    from goldkey.db.store import StockRow, Store
+    from goldkey.ui.main_window import MainWindow
+    monkeypatch.setattr(platform_utils, "notify", lambda *a, **k: None)
+    played = []
+    monkeypatch.setattr(platform_utils, "play_named", lambda mac, win: played.append(mac))
+    cfg = Config(kiwoom=KiwoomConfig(), db_path=tmp_path / "m.db")
+    now = datetime.now(KST)
+    yesterday_eve = (now - timedelta(days=1)).replace(hour=20, minute=35, second=0, microsecond=0)
+    with Store(tmp_path / "m.db") as st:
+        st.upsert_stocks([StockRow("000000", "종목0", "KOSPI", "0", "common")])
+        rows = []
+        for no, at, src in (("N1", yesterday_eve, "night"), ("T1", now, "live")):
+            rows.append({"rcept_no": no, "corp_code": "1", "code": "000000", "corp_name": "종목0", "corp_cls": "Y",
+                         "report_nm": "감자결정", "rcept_dt": at.date().isoformat(), "flr_nm": "", "rm": "",
+                         "category": "bad", "rule": "감자", "first_seen_at": at.isoformat(timespec="seconds"),
+                         "seen_src": src})
+        st.add_disclosures(rows)
+        for no in ("N1", "T1"):
+            st.save_alert(no, "000000", kind="bad", important=True, reasons=["visible"], comment="", notified=True,
+                          muted=False)
+    w = MainWindow(cfg, ui_state_path=tmp_path / "ui.json", start_worker=False)
+    w.chk_sound.setChecked(True)
+    w.on_snapshot(snapshot())
+    w.on_alert("장 마감 뒤 중요 공시 1건", "종목0 감자결정", "disc_overnight_bad")
+    assert w.side.currentWidget() is w.feed and played == ["Basso"]
+    assert w.feed.chk_overnight.isChecked() and w.feed.chk_important.isChecked()
+    shown = set(w.feed.rcept)
+    if now.time() >= cfg.schedule.open:             # 장 시작 뒤면 오늘 공시는 '장 마감 뒤'가 아님
+        assert shown == {"N1"}
+    w.feed.chk_overnight.setChecked(False)
+    assert {"N1", "T1"} <= set(w.feed.rcept)
+    w.close()

@@ -39,6 +39,13 @@ class KiwoomConfig:
     auth_error_codes: tuple[int, ...] = (8005, 8031, 8103)
     ws_ping_timeout_sec: float = 90.0
     ws_backoff_max_sec: float = 30.0
+    # 호출 한도(429·1700~1702)가 이어지면 간격을 늘렸다가 천천히 되돌림(2026-12-10)
+    adaptive_hits: int = 2                   # adaptive_window_sec 안에 이만큼 한도에 걸리면 간격을 늘림
+    adaptive_window_sec: float = 60.0
+    adaptive_factor: float = 1.5             # 늘릴 때 곱하는 값
+    adaptive_max_sec: float = 1.0            # 늘려도 이 값까지
+    adaptive_recover_calls: int = 100        # 한도에 안 걸리고 이만큼 부르면
+    adaptive_recover_step: float = 0.05      # 간격을 이만큼 줄임(min_interval_sec 아래로는 안 감)
 
 
 @dataclass(frozen=True)
@@ -267,9 +274,17 @@ def load_config(path: Path | None = None) -> Config:
         auth_error_codes=tuple(int(c) for c in k.get("auth_error_codes", (8005, 8031, 8103))),
         ws_ping_timeout_sec=float(k.get("ws_ping_timeout_sec", 90)),
         ws_backoff_max_sec=float(k.get("ws_backoff_max_sec", 30)),
+        adaptive_hits=int(k.get("adaptive_hits", 2)),
+        adaptive_window_sec=float(k.get("adaptive_window_sec", 60)),
+        adaptive_factor=float(k.get("adaptive_factor", 1.5)),
+        adaptive_max_sec=float(k.get("adaptive_max_sec", 1.0)),
+        adaptive_recover_calls=int(k.get("adaptive_recover_calls", 100)),
+        adaptive_recover_step=float(k.get("adaptive_recover_step", 0.05)),
     )
     if kiwoom.min_interval_sec < 0.25:
         raise ConfigError("kiwoom.min_interval_sec는 0.25초보다 작을 수 없습니다(CLAUDE.md 규칙).")
+    if kiwoom.adaptive_factor < 1 or kiwoom.adaptive_max_sec < kiwoom.min_interval_sec or kiwoom.adaptive_hits < 1:
+        raise ConfigError("kiwoom.adaptive_*: factor ≥ 1, max_sec ≥ min_interval_sec, hits ≥ 1")
     if not 1 <= kiwoom.watch_batch <= 100:
         raise ConfigError("kiwoom.watch_batch는 1~100(ka10095 한 번 최대 100종목).")
 
