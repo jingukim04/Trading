@@ -536,6 +536,19 @@ class Store:
                 "quotes": json.loads(r["quotes_json"]), "indices": json.loads(r["indices_json"]),
                 "flows": json.loads(r["flows_json"])}
 
+    _THEME_Q = ("code", "name", "price", "change_rate", "value_krw", "open", "base_price", "upper_limit")
+
+    def save_close_theme_quotes(self, dt: date, rows: list[dict]) -> None:
+        """그날 테마 구성 합집합의 15:30 정규장 마지막 값(같은 날 다시 저장하면 바꿈)."""
+        with self.transaction() as c:
+            c.execute("DELETE FROM close_theme_quotes WHERE dt = ?", (dt.isoformat(),))
+            c.executemany(f"INSERT INTO close_theme_quotes (dt, {', '.join(self._THEME_Q)}) VALUES (?{', ?' * 8})",
+                          [(dt.isoformat(), *(r.get(k) for k in self._THEME_Q)) for r in rows])
+
+    def close_theme_quotes(self, dt: date) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            f"SELECT {', '.join(self._THEME_Q)} FROM close_theme_quotes WHERE dt = ?", (dt.isoformat(),))]
+
     def purge_empty_classify_needed(self) -> int:
         """장 전 빈 순위(값이 모두 0)로 잘못 쌓인 분류 필요 줄을 지운다."""
         with self.transaction() as c:

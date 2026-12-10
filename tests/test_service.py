@@ -3,7 +3,7 @@ from datetime import date, datetime
 import pytest
 
 from goldkey.clock import KST
-from goldkey.config import Config, KiwoomConfig
+from goldkey.config import Config, KiwoomConfig, LeaderConfig
 from goldkey.app.service import MarketService
 from goldkey.db.store import StockRow, Store
 from goldkey.kiwoom.realtime import IndexTick, Tick
@@ -77,7 +77,8 @@ class FakeRT:
         self.stopped = True
 
 
-def svc(server, fake_time, store, now, rts=None):
+def svc(server, fake_time, store, now, rts=None, leader=None, kiwoom=None):
+    """기본은 옛 규칙(top30): 아래 기존 테스트는 옛 규칙 회귀 확인. theme_wide는 맨 아래 테스트."""
     clock = now if callable(now) else (lambda: now)
     snaps, alerts = [], []
     rts = rts if rts is not None else []
@@ -86,7 +87,8 @@ def svc(server, fake_time, store, now, rts=None):
         rts.append(FakeRT(**kw))
         return rts[-1]
 
-    s = MarketService(make_client(server, fake_time), store, Config(kiwoom=KiwoomConfig()),
+    cfg = Config(kiwoom=kiwoom or KiwoomConfig(), leader=leader or LeaderConfig(rule="top30"))
+    s = MarketService(make_client(server, fake_time), store, cfg,
                       emit=snaps.append, alert=lambda *a: alerts.append(a), now=clock,
                       realtime_factory=factory, monotonic=fake_time.monotonic)
     s.load_static()
@@ -375,3 +377,54 @@ async def test_snapshot_carries_finance_fail_reasons(server, fake_time, store):
     s, _, _ = svc(server, fake_time, store, SUN)
     snap = s.snapshot()
     assert snap.fin_fail == {"000001": "관리종목"}
+
+
+# ------------------------------------------------------------------ theme_wide(6-2단계)
+WIDE = LeaderConfig(rule="theme_wide", lead_v_krw=0, leader_min_value_krw=0)
+
+
+async def test_wide_live_polls_theme_union_in_batches_and_saves_close_quotes(server, fake_time, store):
+    serve_market(server)
+    server.add("ka10032", rank_page(ROWS))
+    server.add("ka10095", watch_page(["000001", "000002"]))            # 테마 구성 합집합 2개씩
+    server.add("ka10095", watch_page(["000003", "000004"]))
+    server.add("ka10095", watch_page(["000001", "000002", "000003", "000004"]))   # 상위 30 시가·기준가
+    s, snaps, _ = svc(server, fake_time, store, MON_10, leader=WIDE, kiwoom=KiwoomConfig(watch_batch=2))
+    await s.step()
+    calls = server.calls("ka10095")
+    assert len(calls) == 3 and calls[0]["body"]["stk_cd"].count("|") == 1
+    snap = snaps[-1]
+    assert snap.theme_rule == "theme_wide" and snap.theme_src == "live"
+    card = snap.board.cards[0]
+    assert card.name == "반도체" and card.n == 4 and card.is_leading and card.up_ratio == 1.0
+    assert s.theme_quotes["000004"].upper_limit == 1
+    assert s.save_live_snapshot()
+    assert sorted(r["code"] for r in store.close_theme_quotes(date(2026, 12, 7))) == ["000001", "000002", "000003",
+                                                                                     "000004"]
+    await s.client.aclose()
+
+
+async def test_wide_closed_uses_db_then_saved_close_quotes(server, fake_time, store):
+    seed_bars(store)
+    s, snaps, _ = svc(server, fake_time, store, SUN, leader=WIDE)
+    s.load_rank_from_db(day=date(2026, 12, 4))
+    assert s.theme_src == "db" and s.theme_src_day == date(2026, 12, 4)
+    card = s.board.cards[0]
+    assert card.n == 3 and card.value_sum_krw == 22 * 10**11            # 000004는 일봉 없음
+    store.save_close_theme_quotes(date(2026, 12, 4), [
+        {"code": c, "name": c, "price": 10500, "change_rate": 5.0, "value_krw": 10**11, "open": 10000,
+         "base_price": 10000, "upper_limit": 13000} for c in ("000001", "000002", "000003", "000004")])
+    seed_snapshot(store)
+    s.load_snapshot(store.close_snapshot(date(2026, 12, 4)))
+    assert s.theme_src == "close" and s.board.cards[0].n == 4
+    await s.client.aclose()
+
+
+async def test_wide_halted_stock_excluded(server, fake_time, store):
+    seed_bars(store)
+    store.conn.execute("UPDATE stocks SET state = '거래정지' WHERE code = '000003'")
+    s, _, _ = svc(server, fake_time, store, SUN, leader=WIDE)
+    s.load_rank_from_db(day=date(2026, 12, 4))
+    card = s.board.cards[0]
+    assert card.n == 2 and [m.quote.code for m in card.members if m.halted] == ["000003"]
+    await s.client.aclose()

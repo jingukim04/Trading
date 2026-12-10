@@ -57,3 +57,6 @@ class Snapshot:
     disc_status: str = ""                      # '공시 HH:MM' / '공시: 키 없음' 등
     news_status: str = ""                      # '뉴스 HH:MM · 오늘 N회' / '뉴스: 키 없음'
     material_ver: int = 0                      # 공시·뉴스 DB가 바뀌면 +1(패널·피드 다시 읽기)
+    theme_rule: str = "top30"                  # 주도 판정 규칙(config leader.rule)
+    theme_src: str = ""                        # theme_wide 테마 구성 시세: live(ka10095·실시간) / close(15:30 저장) / db(일봉)
+    theme_src_day: date | None = None          # theme_src가 db·close일 때 그 거래일

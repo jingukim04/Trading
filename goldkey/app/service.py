@@ -26,7 +26,8 @@ from goldkey.kiwoom.realtime import IndexTick, RealtimeClient, Tick
 from goldkey.kiwoom.rest import minute_bar_at, sector_investors, sector_price, trade_value_top, watch_info
 from goldkey.logic import badges
 from goldkey.logic.session import DailyOnce, Session, previous_trading_day, session_at
-from goldkey.logic.themes import AlertGate, Board, MyThemeRule, Quote, build_board, changes, my_theme_names, resolve
+from goldkey.logic.themes import (AlertGate, Board, MyThemeRule, Quote, build_board, changes, make_board,
+                                  my_theme_names, resolve, visible_codes)
 
 log = logging.getLogger("goldkey.service")
 
@@ -81,6 +82,13 @@ class MarketService:
         self.rules: list[MyThemeRule] = []
         self.links: dict[str, tuple[str, str | None]] = {}
         self.kki: dict[str, date] = {}
+        # theme_wide(6-2단계): 테마 구성 합집합 시세·거래정지·평소 거래대금
+        self.theme_codes: list[str] = []
+        self.theme_quotes: dict[str, Quote] = {}
+        self.theme_src, self.theme_src_day = "", None
+        self.halted: set[str] = set()
+        self.avg_value: dict[str, float] = {}
+        self._avg_day: date | None = None
         self.fin_fail: dict[str, str] = {}
         self.data_src, self.data_src_day = "rank", None
         self.close_src = ""
@@ -131,6 +139,8 @@ class MarketService:
             close_src=self.close_src, preopen=preopen, market_day=market_day,
             unclassified=tuple(self.unclassified_rows(s.data_day)),
             my_themes=tuple(sorted(my_theme_names(self.rules, self.links))), links=dict(self.links),
+            theme_rule=self.cfg.leader.rule, theme_src=self.theme_src if self.wide else "",
+            theme_src_day=self.theme_src_day if self.wide else None,
             **self._material_fields())
 
     def _material_fields(self) -> dict:
@@ -142,12 +152,9 @@ class MarketService:
 
     # ------------------------------------------------------------ 재료(5단계) 문맥
     def visible_codes(self) -> list[str]:
-        """주도센터에 보이는 종목: 카드 대장주 + 주도 테마 구성(뉴스 5분 검색·중요 공시 ①)."""
-        codes = [c.leader.quote.code for c in self.board.cards]
-        for c in self.board.cards:
-            if c.is_leading:
-                codes += [m.quote.code for m in c.members]
-        return list(dict.fromkeys(codes))
+        """뉴스 5분 검색·중요 공시 ① 대상: 카드 대장 + 주도 테마마다 등락률 상위 alert.visible_per_theme
+        + 거래대금 상위 30(테마 전체 구성으로 넓히지 않음: 알림·소리 과다)."""
+        return visible_codes(self.board, self.cfg.alert.visible_per_theme)
 
     def context_ready(self) -> bool:
         """주도센터 문맥(거래대금 상위·테마 카드)이 한 번이라도 만들어졌는지(시작 때 공시 중요 판정을 기다림)."""
@@ -212,11 +219,65 @@ class MarketService:
         self.theme_names = self.store.theme_names()
         self.kki = self.store.kki_map()
         self.fin_fail = self.store.finance_fail_texts()
+        self.halted = self.store.halted_codes()
         self.reload_rules()
 
     def reload_rules(self) -> None:
         self.rules = [MyThemeRule(r["code"], r["theme_name"], r["action"]) for r in self.store.my_themes()]
         self.links = self.store.theme_links()
+        self.theme_codes = self.store.theme_codes()
+        self._avg_day = None
+
+    @property
+    def wide(self) -> bool:
+        return self.cfg.leader.rule == "theme_wide"
+
+    def _ensure_avg(self, day: date) -> None:
+        """평소 거래대금(M 분모): day 전 avg_value_days 거래일 평균. 날짜·구성이 바뀌면 다시."""
+        if self.wide and self._avg_day != day:
+            self.avg_value = self.store.value_avg(self.theme_codes, day, self.cfg.leader.avg_value_days)
+            self._avg_day = day
+
+    def _theme_from_db(self, day: date) -> None:
+        """테마 구성 합집합 시세: 그날 15:30 저장값(close_theme_quotes) → 없으면 day 이하 마지막 일봉."""
+        if not self.wide:
+            return
+        rows = self.store.close_theme_quotes(day)
+        if rows:
+            self.theme_quotes = {r["code"]: Quote(r["code"], r["name"] or "", r["price"], r["change_rate"],
+                                                  r["value_krw"], open=r["open"], base_price=r["base_price"],
+                                                  upper_limit=r["upper_limit"]) for r in rows}
+            self.theme_src, self.theme_src_day = "close", day
+        else:
+            dt, rows = self.store.day_quotes(day, self.theme_codes)
+            qs = {}
+            for r in rows:
+                prev, close = r["prev"], r["close"]
+                rate = round((close / prev - 1) * 100, 2) if prev and close is not None else None
+                qs[r["code"]] = Quote(r["code"], r["name"], close, rate, r["value_krw"], open=r["open"],
+                                      base_price=prev)
+            self.theme_quotes = qs
+            self.theme_src, self.theme_src_day = "db", dt
+        self._ensure_avg(self.theme_src_day or day)
+
+    async def poll_theme_quotes(self) -> None:
+        """장중: 테마 구성 합집합을 ka10095로 watch_batch개씩(약 7회). 실패한 묶음은 직전 값 유지."""
+        batch = self.cfg.kiwoom.watch_batch
+        fresh = dict(self.theme_quotes) if self.theme_src == "live" else {}
+        for i in range(0, len(self.theme_codes), batch):
+            try:
+                rows = await watch_info(self.client, self.theme_codes[i:i + batch])
+            except KiwoomError as exc:
+                log.warning("ka10095(테마 구성 %d~) 실패: %s", i + 1, exc)
+                continue
+            for w in rows:
+                if w.code:
+                    fresh[w.code] = Quote(w.code, w.name, w.price, w.change_rate, w.value_krw, open=w.open,
+                                          base_price=w.base_price, upper_limit=w.upper_limit)
+        if fresh:
+            self.theme_quotes = fresh
+            self.theme_src, self.theme_src_day = "live", None
+        self._ensure_avg(self.session().data_day)
 
     # ------------------------------------------------------------ 분류 필요
     def _hint(self, code: str) -> str:
@@ -293,6 +354,8 @@ class MarketService:
                                   open=old.open if old else None, base_price=base)
             order.append(r.code)
         self.quotes, self.order = fresh, order
+        if self.wide:
+            await self.poll_theme_quotes()
         self._rebuild()
         top = [m.quote.code for m in self.board.top]
         if top:
@@ -329,6 +392,8 @@ class MarketService:
         self.quotes = {q.code: q for q in quotes}
         self.order = [q.code for q in quotes]
         self.data_src, self.data_src_day, self.close_src = src, day, close_src
+        if day is not None:
+            self._theme_from_db(day)
         self._rebuild(alert=False)
         if day is not None:
             self.updated_at = self._now()
@@ -360,6 +425,11 @@ class MarketService:
             return False
         quotes, indices, flows = self._snapshot_rows()
         self.store.save_close_snapshot(s.data_day, "live", quotes, indices, flows)
+        if self.wide and self.theme_src == "live" and self.theme_quotes:
+            self.store.save_close_theme_quotes(s.data_day, [
+                {"code": q.code, "name": q.name, "price": q.price, "change_rate": q.change_rate,
+                 "value_krw": q.value_krw, "open": q.open, "base_price": q.base_price,
+                 "upper_limit": q.upper_limit} for q in self.theme_quotes.values()])
         self._snap_cache = None
         log.info("장 마감 스냅샷 저장(실시간) %s, %d종목", s.data_day, len(quotes))
         return True
@@ -427,6 +497,8 @@ class MarketService:
             order.append(r["code"])
         self.quotes, self.order = fresh, order
         self.data_src, self.data_src_day, self.close_src = "db", day, ""
+        if day is not None:
+            self._theme_from_db(day)
         self._rebuild(alert=False)
         if day is not None:
             if replace_after:                       # 장 전 응답으로 잘못 쌓인 줄을 DB 기준으로 다시 만든다
@@ -473,14 +545,15 @@ class MarketService:
                                                  t.value if t.value is not None else (old.value if old else None),
                                                  t.change_rate)
             else:
-                q = self.quotes.get(t.code)
-                if q is None:
-                    continue
-                self.quotes[t.code] = replace(
-                    q, price=t.price or q.price,
-                    change_rate=t.change_rate if t.change_rate is not None else q.change_rate,
-                    value_krw=t.value_krw if t.value_krw is not None else q.value_krw,
-                    open=t.open or q.open)
+                for book in (self.quotes, self.theme_quotes):
+                    q = book.get(t.code)
+                    if q is None:
+                        continue
+                    book[t.code] = replace(
+                        q, price=t.price or q.price,
+                        change_rate=t.change_rate if t.change_rate is not None else q.change_rate,
+                        value_krw=t.value_krw if t.value_krw is not None else q.value_krw,
+                        open=t.open or q.open)
         self.updated_at = self._now()
         self._dirty = True
 
@@ -510,9 +583,9 @@ class MarketService:
     # ------------------------------------------------------------ 계산·알림
     def _rebuild(self, alert: bool = False) -> None:
         quotes = [self.quotes[c] for c in self.order if c in self.quotes]
-        new = build_board(quotes, kinds=self.kinds, stock_themes=self.stock_themes,
-                          theme_names=self.theme_names, rules=self.rules, cfg=self.cfg.leader,
-                          sectors=self.sectors, links=self.links)
+        new = make_board(quotes, self.theme_quotes, kinds=self.kinds, stock_themes=self.stock_themes,
+                         theme_names=self.theme_names, rules=self.rules, cfg=self.cfg.leader,
+                         sectors=self.sectors, links=self.links, halted=self.halted, avg_value=self.avg_value)
         if alert or self.session().live:
             for ch in changes(self.board if self.board.top else None, new):
                 if self._gate.allow(ch.key, self._mono()):

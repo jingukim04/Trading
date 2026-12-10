@@ -174,6 +174,21 @@ CREATE TABLE IF NOT EXISTS close_snapshots (
     flows_json   TEXT NOT NULL              -- [{market, foreign_krw, inst_krw, indiv_krw}]
 );
 
+-- 장 마감 테마 구성 시세(6-2단계): 15:30에 앱이 실시간·ka10095로 받은 테마 구성 합집합 정규장 마지막 값.
+-- 장 마감 모드에서 theme_wide 주도 판정에 쓴다(없으면 일봉 DB)
+CREATE TABLE IF NOT EXISTS close_theme_quotes (
+    dt           TEXT NOT NULL,
+    code         TEXT NOT NULL,
+    name         TEXT,
+    price        INTEGER,
+    change_rate  REAL,
+    value_krw    INTEGER,
+    open         INTEGER,
+    base_price   INTEGER,
+    upper_limit  INTEGER,
+    PRIMARY KEY (dt, code)
+) WITHOUT ROWID;
+
 -- ===== 4단계: DART 재무 필터 (docs/design.md 2.3) =====
 -- 종목코드 ↔ DART 고유번호. corpCode.xml(data/dart/, 주 1회)에서 stock_code 있는 것만
 CREATE TABLE IF NOT EXISTS corp_map (
