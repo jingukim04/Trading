@@ -325,3 +325,32 @@ def test_overnight_summary_alert_opens_feed_filtered(app, tmp_path, monkeypatch)
     w.feed.chk_overnight.setChecked(False)
     assert {"N1", "T1"} <= set(w.feed.rcept)
     w.close()
+
+
+def test_theme_wide_card_metrics_merged_and_full_member_table(app, tmp_path):
+    from dataclasses import replace
+
+    from goldkey.config import LeaderConfig
+    from goldkey.logic.themes import build_board_wide
+    from goldkey.ui.main_window import MainWindow
+    lead = [Quote("000001", "대장", 10000, 15.0, 8 * 10**10)] + \
+        [Quote(f"00000{i}", f"종목{i}", 10000, 7.0, 2 * 10**10) for i in range(2, 5)]
+    out = [Quote("000005", "정지", 10000, -3.0, 10**10)]
+    st = {q.code: ["T1", "T2"] for q in lead} | {"000005": ["T1"]}
+    board = build_board_wide([lead[0]], {q.code: q for q in lead + out}, kinds={}, stock_themes=st,
+                             theme_names={"T1": "자동차 전장화", "T2": "그린카"},
+                             cfg=LeaderConfig(rule="theme_wide", lead_v_krw=0), halted={"000005"},
+                             avg_value={q.code: 10**10 for q in lead})
+    snap = replace(snapshot(), board=board, theme_rule="theme_wide", theme_src="db",
+                   theme_src_day=date(2026, 12, 3), theme_names={"T1": "자동차 전장화", "T2": "그린카"})
+    cfg = Config(kiwoom=KiwoomConfig(), db_path=tmp_path / "m.db")
+    w = MainWindow(cfg, ui_state_path=tmp_path / "ui.json", start_worker=False)
+    w.on_snapshot(snap)
+    card = w.cards.cards["T1"]
+    body = card.body.text()
+    assert "4종목" in body and "평소 3.5배" in body and "R +" in body and "상승 100%" in body and "+5%↑ 4" in body
+    assert "같이 움직인 테마: 그린카" in body and "주도 기준" in card.toolTip()
+    assert w.table.rowCount() == 5 and w.table.item(4, 0).text() == "-"            # 상위 30 밖은 순위 '-'
+    assert "거래정지" in w.table.item(4, 5).text()
+    assert "테마 지표는 12/3 일봉" in w.guide.text()
+    w.close()

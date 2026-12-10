@@ -229,6 +229,12 @@ class MainWindow(QMainWindow):
             guide = f"{head} · 15:30 장 마감 값({d.month}/{d.day})"
             if snap.close_src == "minute":
                 guide += f" <span style='color:{muted()}'>· 거래대금은 애프터마켓 포함</span>"
+        if snap.theme_rule == "theme_wide" and snap.theme_src == "db" and snap.theme_src_day:
+            td = snap.theme_src_day
+            if td != (snap.data_src_day or s.data_day):
+                guide += f" <span style='color:{muted()}'>· 테마 지표는 {td.month}/{td.day} 일봉</span>"
+            elif snap.data_src == "close":
+                guide += f" <span style='color:{muted()}'>· 테마 지표는 일봉(애프터마켓 포함 거래대금)</span>"
         self.guide.setText(guide)
         upd = snap.updated_at.strftime("%H:%M:%S") if snap.updated_at else "-"
         cache = f"테마 캐시 {snap.theme_cache_dt:%m/%d}" if snap.theme_cache_dt else "테마 캐시 없음"

@@ -146,14 +146,41 @@ class CardWidget(QFrame):
             for b, tip in lb:   # QLabel 안 span의 title은 마우스를 올려도 안 보여서 카드 툴팁에 한 줄 더함
                 if b in (FIN_BADGE, MATERIAL_BADGE, BAD_BADGE):
                     self.setToolTip("\n".join(t for t in (self.toolTip(), f"대장 {ld.quote.name} {tip}") if t))
-            up = f" · +5%↑ {card.up_strong}" if card else ""
+            if card:
+                stats = card_stats_text(card)
+                if snap.theme_rule == "theme_wide":
+                    judge = ("주도 기준(종목 수·R·상승 비율·+5% 수·거래대금) 모두 충족" if not card.misses
+                             else "주도 기준 미달: " + " · ".join(card.misses))
+                    self.setToolTip("\n".join(t for t in (self.toolTip(), judge) if t))
+            else:
+                stats = f"{len(members)}종목 · 합산 {eok(value)}"
+            low = (" " + badge_html("100억 미만", "#9e9e9e", "대장 후보(거래대금 100억 이상)가 없어 등락률 1위")
+                   if card and card.leader_low_value else "")
+            also = (f"<br><span style='color:{muted()}'>같이 움직인 테마: {', '.join(card.also_moved)}</span>"
+                    if card and card.also_moved else "")
             self.body.setText(
-                f"{len(members)}종목 · 합산 {eok(value)}{up}<br>대장 <b>{ld.quote.name}</b> "
-                f"<span style='color:{color_for(ld.quote.change_rate)}'>{pct(ld.quote.change_rate)}</span> {bds}")
+                f"{stats}<br>대장 <b>{ld.quote.name}</b> "
+                f"<span style='color:{color_for(ld.quote.change_rate)}'>{pct(ld.quote.change_rate)}</span>"
+                f"{low} {bds}{also}")
         border = "3px solid #1976d2" if selected else ("2px solid " + LEAD if lead else "1px solid #bbb")
         # 배경·글자 모두 시스템 팔레트(Base/Text)를 따른다. 다크 모드에서 흰 배경에 흰 글자가 되지 않게(2026-12-07).
         self.setStyleSheet(f"CardWidget {{ border:{border}; border-radius:6px; background:palette(base); }} "
                            "CardWidget QLabel { color:palette(text); background:transparent; }")
+
+
+def card_stats_text(card: ThemeCard) -> str:
+    """'10종목 · 2,894억 · 평소 2.9배 · R +7.8% · 상승 90% · +5%↑ 4 · 상한가 1'."""
+    parts = [f"{card.n}종목", eok(card.value_sum_krw)]
+    if card.multiple is not None:
+        parts.append(f"평소 {card.multiple:.1f}배")
+    if card.wrate is not None:
+        parts.append(f"R {card.wrate:+.1f}%")
+    if card.up_ratio is not None:
+        parts.append(f"상승 {round(card.up_ratio * 100)}%")
+    parts.append(f"+5%↑ {card.up_strong}")
+    if card.limit_up:
+        parts.append(f"상한가 {card.limit_up}")
+    return " · ".join(parts)
 
 
 class CardsPanel(QScrollArea):
@@ -227,9 +254,12 @@ class MemberTable(QTableWidget):
             tips = [t for _, t in mb]
             if g and not g.watching:
                 badges.append(f"갭 {g.rate:+.1f}% 출발")
-            themes = [key_name(k, snap.theme_names) for k in m.theme_keys]
+            keys = (m.best_key,) if m.best_key else m.theme_keys     # theme_wide: 그날 가장 강한 테마 하나
+            themes = [key_name(k, snap.theme_names) for k in keys]
             theme_txt = ", ".join(themes) + SOURCE_TAG.get(m.source, "")
-            vals = [str(m.rank), f"{q.name} {q.code}", won(q.price), pct(q.change_rate), eok(q.value_krw),
+            if m.halted:
+                badges.append("거래정지")
+            vals = [str(m.rank) if m.rank else "-", f"{q.name} {q.code}", won(q.price), pct(q.change_rate), eok(q.value_krw),
                     " ".join(badges), theme_txt]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
@@ -237,6 +267,10 @@ class MemberTable(QTableWidget):
                     it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 if c == 3:
                     it.setForeground(QColor(color_for(q.change_rate)))
+                if m.halted:
+                    it.setForeground(QColor(muted()))
+                if c == 6 and len(m.theme_keys) > 1:
+                    it.setToolTip("속한 테마: " + ", ".join(key_name(k, snap.theme_names) for k in m.theme_keys))
                 if c == 5 and g and not g.watching and len(badges) == 1:
                     it.setForeground(QColor(muted()))
                 if c == 5 and tips:
