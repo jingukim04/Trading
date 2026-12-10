@@ -8,7 +8,8 @@
   uv run python -m goldkey job base-close  # 아침: 마지막 봉 종가를 ka10095 기준가(정규장 종가)로
   uv run python -m goldkey job regular-close  # 한 번: 2026-09-14 이후 일봉 종가를 정규장 종가로
   uv run python -m goldkey job stocks      # 종목 목록(ka10099)만 갱신, 없어진 종목은 active=0
-  uv run python -m goldkey job finance [--codes …] [--screen-only] [--full-audit]   # DART 재무·감사의견 → 재무 탈락 판정
+  uv run python -m goldkey job finance [--codes …] [--screen-only] [--full-audit] [--queued]   # DART 재무·감사의견 → 재무 탈락 판정
+  uv run python -m goldkey job disclosures [--date YYYYMMDD] [--reclassify [--days N]]   # 그날 공시 전체·뉴스 21일 삭제
   uv run python -m goldkey run             # 주도센터 창
 """
 
@@ -63,6 +64,12 @@ async def _finance(args: argparse.Namespace) -> int:
     cfg = load_config()
     codes = [c.strip() for c in args.codes.split(",") if c.strip()] if args.codes else None
     with Store.open(cfg) as store:
+        if args.queued:      # 정기공시를 본 종목만(5단계, auto night)
+            codes = store.queued_finance()
+            if not codes:
+                print("재무 다시 받기 대기 종목 없음")
+                return 0
+            print(f"정기공시를 본 {len(codes)}종목 재무 다시 받기: {', '.join(codes[:30])}")
         run_id = store.job_start("finance")
         status, message = "failed", ""
         try:
@@ -89,12 +96,49 @@ async def _finance(args: argparse.Namespace) -> int:
             message = (f"pass={c.get('pass', 0)} fail={c.get('fail', 0)} unknown={c.get('unknown', 0)} "
                        f"calls={res.calls} failed={len(res.failed)}" + (" limit" if res.limit_hit else ""))
             rc = 2 if (res.failed or res.limit_hit) else 0
+            if rc == 0 and not args.screen_only and (args.queued or not codes):
+                store.mark_finance_done(codes if args.queued else None)   # 전체 실행이면 대기도 모두 끝
             status = "ok" if rc == 0 else "partial"
             return rc
         except (asyncio.CancelledError, KeyboardInterrupt):
             status, message = "stopped", "사용자 중단"
             print("\n중단: 받은 것은 저장됐습니다. 같은 명령으로 다시 실행하면 감사의견은 남은 종목만 받습니다.")
             return 130
+        finally:
+            store.job_finish(run_id, status, redact(message))
+
+
+async def _disclosures(args: argparse.Namespace) -> int:
+    from datetime import datetime, timedelta
+
+    from goldkey.clock import now_kst
+    from goldkey.config import load_dart_key
+    from goldkey.dart import DartClient
+    from goldkey.jobs.disclosures import reclassify, run_disclosures, summary_lines
+
+    cfg = load_config()
+    with Store.open(cfg) as store:
+        if args.reclassify:
+            since = now_kst().date() - timedelta(days=args.days)
+            changed = reclassify(store, cfg, since=since)
+            print(f"{since} 이후 공시 다시 분류(DART 호출 없음): 바뀜 {sum(changed.values())}건 "
+                  + (", ".join(f"{k} {v}" for k, v in sorted(changed.items())) or ""))
+            return 0
+        day = datetime.strptime(args.date, "%Y%m%d").date() if args.date else now_kst().date()
+        src = "manual" if args.date else "night"
+        run_id = store.job_start("disclosures", day)
+        status, message = "failed", ""
+        try:
+            async with DartClient(load_dart_key(), cfg.dart, usage=lambda d: store.api_usage_add(d, "dart")) as dart:
+                r = await run_disclosures(dart, store, cfg, day=day, src=src, now=now_kst)
+            names = {s.code: s.name for s in store.universe()}
+            for line in summary_lines(r, names):
+                print(line)
+            c = r.collect
+            message = f"new={len(c.new)} day={r.total_day} queued={len(set(c.queued))} calls={r.calls}"
+            rc = 2 if (c.limit_hit or c.missing) else 0
+            status = "ok" if rc == 0 else "partial"
+            return rc
         finally:
             store.job_finish(run_id, status, redact(message))
 
@@ -441,6 +485,11 @@ def main(argv: list[str] | None = None) -> int:
     fj.add_argument("--codes", help="쉼표로 구분한 종목코드만")
     fj.add_argument("--screen-only", action="store_true", help="DART를 부르지 않고 DB만으로 다시 판정")
     fj.add_argument("--full-audit", action="store_true", help="감사의견을 전체 다시 받기(기본은 새 사업보고서 종목만)")
+    fj.add_argument("--queued", action="store_true", help="정기공시를 본 종목(finance_refresh 대기)만 다시 받기")
+    dc = jobs.add_parser("disclosures", help="그날 유가·코스닥 공시 전체 받기·분류(DART), 21일 지난 뉴스 삭제")
+    dc.add_argument("--date", help="YYYYMMDD (기본 오늘)")
+    dc.add_argument("--reclassify", action="store_true", help="DART 호출 없이 저장된 공시를 지금 규칙으로 다시 분류")
+    dc.add_argument("--days", type=int, default=30, help="--reclassify 범위(오늘부터 거꾸로 며칠, 기본 30)")
     ind = jobs.add_parser("indicators", help="저장된 일봉·월봉으로 고가 계단·chart_stats 다시 계산(키움 호출 없음)")
     ind.add_argument("--codes", help="쉼표로 구분한 종목코드만")
     args = parser.parse_args(argv)
@@ -462,6 +511,8 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_stocks())
         if args.cmd == "job" and args.job == "finance":
             return asyncio.run(_finance(args))
+        if args.cmd == "job" and args.job == "disclosures":
+            return asyncio.run(_disclosures(args))
         if args.cmd == "job" and args.job == "themes":
             return asyncio.run(_themes())
         if args.cmd == "job" and args.job in ("daily", "regular-close", "base-close", "adj-close"):

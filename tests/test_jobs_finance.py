@@ -177,3 +177,44 @@ async def test_limit_hit_keeps_partial(store, tmp_path):
     assert res.limit_hit and len(srv.paths) == 10
     assert res.screens       # 받은 것까지로 판정은 함
     assert json.dumps(res.screens[0].reasons(), ensure_ascii=False)
+
+
+def test_finance_queued_runs_only_queued_codes_and_marks_done(tmp_path, monkeypatch, capsys):
+    """정기공시를 본 종목만 job finance --queued로 다시 받고, 성공하면 대기에서 뺀다."""
+    from dataclasses import replace
+
+    import goldkey.__main__ as entry
+    import goldkey.jobs.finance as jf
+    from goldkey.config import Config, DartKey
+    from goldkey.db.store import Store
+
+    cfg = replace(Config(), db_path=tmp_path / "m.db")
+    monkeypatch.setattr(entry, "load_config", lambda: cfg)
+    assert entry.main(["job", "finance", "--queued"]) == 0
+    assert "대기 종목 없음" in capsys.readouterr().out
+    with Store.open(cfg) as s:
+        s.queue_finance("005930", "1", "분기보고서")
+    seen = {}
+
+    async def fake_run(dart, store, cfg, *, now, codes=None, screen_only=False, full_audit=False):
+        seen["codes"] = codes
+        return jf.FinanceResult()
+
+    class FakeDart:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return None
+
+    monkeypatch.setattr(jf, "run_finance", fake_run)
+    monkeypatch.setattr("goldkey.dart.DartClient", FakeDart)
+    monkeypatch.setattr("goldkey.config.load_dart_key", lambda: DartKey("K" * 40))
+    monkeypatch.setattr(jf, "write_report", lambda *a, **k: None)
+    assert entry.main(["job", "finance", "--queued"]) == 0
+    assert seen["codes"] == ["005930"]
+    with Store.open(cfg) as s:
+        assert s.queued_finance() == []

@@ -223,3 +223,24 @@ def test_contract_parser_legacy_label_and_correction_table():
 
 def test_viewer_url():
     assert ds.viewer_url("20261210000001") == "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261210000001"
+
+
+async def test_job_disclosures_collects_purges_news_and_reclassifies(fake, store):
+    from dataclasses import replace
+
+    from goldkey.jobs.disclosures import reclassify, run_disclosures, summary_lines
+    from goldkey.logic.material import Rule
+    fake.set_list("Y", [item("20261210800001", title="무상증자결정"), item("20261210800002", title="사업보고서 (2025.12)"),
+                        item("20261210800003", code="999999", title="특허권취득")])
+    store.add_news("000001", [("가", "http://old", None)], fetched_at="2026-11-18T00:00:00+09:00")
+    store.add_news("000001", [("가", "http://new", None)], fetched_at="2026-12-01T00:00:00+09:00")
+    c, _ = collector(fake, store, now=datetime(2026, 12, 10, 20, 35, tzinfo=KST))
+    r = await run_disclosures(c.dart, store, c.cfg, day=DAY, src="night", now=c.now)
+    assert len(r.collect.new) == 3 and r.total_day == 2 and r.by_category == {"hold": 1, "none": 1}
+    assert r.news_purged == 1 and store.queued_finance() == ["000001"]
+    assert store.disclosures(day=DAY)[0]["seen_src"] == "night"
+    assert "정기공시" in "\n".join(summary_lines(r, {"000001": "가"}))
+    cfg = replace(c.cfg, material=replace(c.cfg.material, rules=(Rule("무상 호재", "good", ("무상증자결정",)),)))
+    changed = reclassify(store, cfg, since=DAY)
+    assert changed["hold→good"] == 1
+    assert {x["rcept_no"]: x["category"] for x in store.disclosures(day=DAY)}["20261210800001"] == "good"
