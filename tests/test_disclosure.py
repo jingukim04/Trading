@@ -175,7 +175,7 @@ async def test_rights_offering_detail_splits_category(fake, store):
     assert r["20261210000755"]["correction"] == 1
     assert r["20261210000755"]["detail"]["shares"] == 877192 and r["20261210000755"]["detail"]["ratio_pct"] == 4.3
     call = fake.calls("piicDecsn.json")[0].url.params
-    assert call["bgn_de"] == "20260911" and call["end_de"] == "20261210"
+    assert call["bgn_de"] == "20251210" and call["end_de"] == "20261210"
 
 
 async def test_cb_and_buyback_detail(fake, store):

@@ -9,7 +9,7 @@
 - 유가·코스닥 공시는 universe 밖(우선주·리츠·ETF 등)도 모두 저장한다(그날 건수를 맞추려고). 판정·화면은 universe만.
 - 상세(새 공시가 그 유형이고 universe 종목일 때만 1회): piicDecsn(유상증자 방식·신주 수), cvbdIsDecsn·bdwtIsDecsn(권면총액·
   전환/행사가·주식총수 대비), tsstkAqDecsn(취득예정금액), 공급계약은 API가 없어 document.xml 원문 표에서 읽는다.
-  주요사항보고서 API의 bgn_de·end_de는 '최초접수일' 기준이라 정정공시는 그날로 찾으면 없다 → 접수일 90일 전부터 찾고,
+  주요사항보고서 API의 bgn_de·end_de는 '최초접수일' 기준이라 정정공시는 그날로 찾으면 없다 → 접수일 365일 전부터 찾고,
   rcept_no가 같은 줄, 없으면 가장 최근 줄을 쓴다(2026-12-10 MSDI 정정 유상증자: 원 공시 12/9).
 """
 
@@ -34,7 +34,7 @@ log = logging.getLogger("goldkey.disclosure")
 
 VIEWER_URL = "https://dart.fss.or.kr/dsaf001/main.do?rcpNo={}"
 DETAIL_API = {"piic": "piicDecsn.json", "cb": "cvbdIsDecsn.json", "bw": "bdwtIsDecsn.json", "tsstk": "tsstkAqDecsn.json"}
-DETAIL_LOOKBACK_DAYS = 90
+DETAIL_LOOKBACK_DAYS = 365
 
 
 def viewer_url(rcept_no: str) -> str:

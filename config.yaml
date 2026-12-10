@@ -136,7 +136,8 @@ material:                         # 재료: DART 공시(logic/material.py, dart/
     - {name: "전환청구권 행사", cat: bad, any: ["전환청구권행사"]}
     - {name: "유상증자", cat: hold, any: ["유상증자결정", "유무상증자결정"], detail: piic}
     - {name: "공급계약 체결", cat: good, any: ["공급계약체결"], detail: contract}
-    - {name: "자기주식 취득", cat: good, any: ["자기주식취득결정", "자기주식취득신탁계약체결"], detail: tsstk}
+    - {name: "자기주식 취득", cat: good, any: ["자기주식취득결정"], detail: tsstk}
+    - {name: "자기주식 취득(신탁계약)", cat: good, any: ["자기주식취득신탁계약체결"]}
     - {name: "주식 소각", cat: good, any: ["주식소각결정"]}
     - {name: "특허 취득", cat: good, any: ["특허권취득"]}
     - {name: "무상증자", cat: hold, any: ["무상증자결정"]}
