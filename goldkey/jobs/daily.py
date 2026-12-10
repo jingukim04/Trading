@@ -2,7 +2,8 @@
 전날까지 종가를 정규장 종가로 고친 뒤 지표를 다시 계산한다.
 
 - 옛 봉은 지우거나 통째로 바꾸지 않는다(INSERT OR IGNORE + ext 봉만 next_day로).
-- 이미 있는 날짜의 원래 종가가 DB close_ext와 다르면 수정주가가 바뀐 것: 손대지 않고 '다시 백필' 목록으로.
+- 이미 있는 날짜의 원래 종가가 DB close_ext와 다르면 수정주가가 바뀐 것(권리락·분할·병합): 끝에서 그 종목을
+  `run_backfill(--redo와 같음)`으로 일봉 3년·월봉·지표까지 다시 받는다(한 번에 backfill.adj_redo_max개, 2026-12-10).
 - 20:10 전에 돌리면 오늘 봉은 넣지 않는다(애프터마켓이 20:00까지라 덜 끝난 값).
 - 다음 날 아침 `job base-close`가 마지막 봉(오늘)을 기준가로 고친다.
 - 일봉이 없는 종목(새 상장 등, 아침 `job stocks`가 목록에 넣음)은 끝에 `run_backfill`로 일봉 3년·월봉·지표까지
@@ -39,6 +40,8 @@ class DailyResult:
     fixed_bars: int = 0
     issues: list[Issue] = field(default_factory=list)
     adj_changed: list[str] = field(default_factory=list)
+    adj_redone: list[str] = field(default_factory=list)            # 그중 이번에 다시 백필한 종목
+    adj_redo_failed: list[tuple[str, str]] = field(default_factory=list)
     need_backfill: list[str] = field(default_factory=list)
     new_listed_done: list[str] = field(default_factory=list)      # 그중 이번에 백필한 종목
     new_listed_failed: list[tuple[str, str]] = field(default_factory=list)
@@ -66,7 +69,7 @@ async def run_daily(client: KiwoomClient, store: Store, cfg: Config, *, codes: l
                     redo: bool = False, now: Callable[[], datetime] = now_kst,
                     progress_every: int = 250, recompute: bool = True, retry_wait_sec: float = 10.0,
                     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-                    backfill_new: bool = True) -> DailyResult:
+                    backfill_new: bool = True, redo_adj: bool = True) -> DailyResult:
     start = cfg.backfill.aftermarket_start
     t_now = now()
     target, excluded = last_complete_day(t_now, cfg)
@@ -135,6 +138,19 @@ async def run_daily(client: KiwoomClient, store: Store, cfg: Config, *, codes: l
             res.new_listed_done = [c for c in todo if c not in failed_codes and store.daily_close_meta(c)]
         except BackfillAborted as exc:
             res.new_listed_failed = [(c, str(exc)) for c in todo]
+    if redo_adj and res.adj_changed and cfg.backfill.adj_redo_max > 0:
+        # 2026-12-10 액트로(290740) 1:1 무상증자 권리락: 옛 봉 수정주가가 바뀌어 통째로 다시 받는다
+        from goldkey.jobs.backfill import BackfillAborted, run_backfill
+        todo = res.adj_changed[:cfg.backfill.adj_redo_max]
+        print(f"수정주가가 바뀐 종목 {len(res.adj_changed)}개 중 {len(todo)}개 다시 백필(권리락·분할·병합 등)", flush=True)
+        try:
+            bf = await run_backfill(client, store, cfg, codes=todo, redo=True, refresh_list=False, now=now,
+                                    progress=lambda *a: None)
+            failed_codes = {c for c, _ in bf.failed}
+            res.adj_redo_failed = list(bf.failed)
+            res.adj_redone = [c for c in todo if c not in failed_codes and c not in bf.not_in_universe]
+        except BackfillAborted as exc:
+            res.adj_redo_failed = [(c, str(exc)) for c in todo]
     res.calls = client.request_count - calls0
     if recompute and res.changed:
         res.recomputed, _ = indicators.recompute_all(store, cfg, res.changed, progress_every=0)

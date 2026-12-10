@@ -207,8 +207,15 @@ async def _close_job(args: argparse.Namespace) -> int:
                         for code, why in r.failed:
                             print(f"  {code} {names.get(code, '')} {why}")
                     if r.adj_changed:
-                        print(f"수정주가가 바뀐 종목 {len(r.adj_changed)}개(손대지 않음) → "
-                              f"job backfill --codes {','.join(r.adj_changed[:20])} --redo")
+                        print(f"수정주가가 바뀐 종목 {len(r.adj_changed)}개 · 다시 백필 {len(r.adj_redone)}"
+                              + (f": {', '.join(f'{c} {names.get(c, "")}'.strip() for c in r.adj_redone[:20])}"
+                                 if r.adj_redone else "")
+                              + (f" · 실패 {len(r.adj_redo_failed)}" if r.adj_redo_failed else ""))
+                        for code, why in r.adj_redo_failed[:20]:
+                            print(f"  다시 백필 실패 {code} {names.get(code, '')} {why}")
+                        rest = [c for c in r.adj_changed if c not in r.adj_redone]
+                        if rest:
+                            print(f"  남은 {len(rest)}개 → job backfill --codes {','.join(rest[:20])} --redo --no-list")
                     if r.need_backfill:
                         print(f"일봉이 없는 종목 {len(r.need_backfill)}개(새 상장 등) · 백필 {len(r.new_listed_done)}"
                               + (f": {', '.join(f'{c} {names.get(c, "")}'.strip() for c in r.new_listed_done[:20])}"

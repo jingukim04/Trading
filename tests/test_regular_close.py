@@ -294,3 +294,31 @@ async def test_daily_new_listing_limit(server, fake_time, store):
     cfg = replace(CFG, backfill=replace(CFG.backfill, new_listing_max=0))
     r = await run_daily(make_client(server, fake_time), store, cfg, now=lambda: datetime(2026, 12, 7, 20, 30, tzinfo=KST))
     assert r.need_backfill == ["000003"] and r.new_listed_done == []
+
+
+async def test_daily_redoes_backfill_when_adjusted_prices_change(server, fake_time, store):
+    """액트로(290740) 12/10 1:1 무상증자 권리락처럼 옛 봉 수정주가가 절반이 되면 그 종목을 다시 백필한다."""
+    from tests.test_backfill import daily_page, monthly_page
+    ok = [("20261207", 10600, +200), ("20261204", 10300, -200), ("20261203", 10400, +300)]
+    halved = [("20261207", 5300, +100), ("20261204", 5150, -100), ("20261203", 5200, +150)]
+    server.add("ka10081", ka10081(ok))                                 # 000001 그대로
+    server.add("ka10081", ka10081(halved))                             # 000002 권리락: 옛 종가가 DB와 다름
+    server.add("ka10081", daily_page(start=D(2026, 11, 2), n=25, base=5000))   # 다시 백필: 수정주가
+    server.add("ka10081", daily_page(start=D(2026, 11, 2), n=25, base=5000))   # 수정 전 1쪽
+    server.add("ka10083", monthly_page())
+    night = datetime(2026, 12, 7, 20, 30, tzinfo=KST)
+    r = await run_daily(make_client(server, fake_time), store, CFG, now=lambda: night)
+    assert r.adj_changed == ["000002"] and r.adj_redone == ["000002"] and not r.adj_redo_failed
+    assert len(store.daily("000002")) == 25 and store.daily("000002")[-1].close < 6000   # 수정주가로 바뀜
+    assert store.chart_stats("000002").prev_close == 5000                # 지표도 새 봉으로 다시 계산
+    assert len(server.calls("ka10081")) == 4 and len(server.calls("ka10083")) == 1
+
+
+async def test_daily_adj_redo_limit_and_off(server, fake_time, store):
+    from dataclasses import replace
+    halved = [("20261207", 5300, +100), ("20261204", 5150, -100)]
+    for _ in range(2):
+        server.add("ka10081", ka10081(halved))
+    cfg = replace(CFG, backfill=replace(CFG.backfill, adj_redo_max=0))
+    r = await run_daily(make_client(server, fake_time), store, cfg, now=lambda: datetime(2026, 12, 7, 20, 30, tzinfo=KST))
+    assert r.adj_changed == ["000001", "000002"] and r.adj_redone == [] and len(server.calls("ka10081")) == 2

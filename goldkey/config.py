@@ -113,6 +113,7 @@ class BackfillConfig:
     max_consecutive_errors: int = 5
     aftermarket_start: date = date(2026, 9, 14)   # 이날부터 ka10081 종가에 애프터마켓이 섞임 → 정규장 종가로 고침
     new_listing_max: int = 50                     # job daily가 일봉 없는 새 종목을 한 번에 백필하는 최대 수
+    adj_redo_max: int = 20                        # job daily가 수정주가가 바뀐 종목을 한 번에 다시 백필하는 최대 수
 
 
 @dataclass(frozen=True)
@@ -231,6 +232,7 @@ def load_config(path: Path | None = None) -> Config:
         max_consecutive_errors=int(b.get("max_consecutive_errors", 5)),
         aftermarket_start=date.fromisoformat(str(b.get("aftermarket_start", "2026-09-14"))),
         new_listing_max=int(b.get("new_listing_max", 50)),
+        adj_redo_max=int(b.get("adj_redo_max", 20)),
     )
     ld = raw.get("leader") or {}
     leader = LeaderConfig(**{f: type(getattr(LeaderConfig(), f))(ld[f]) for f in LeaderConfig.__dataclass_fields__
