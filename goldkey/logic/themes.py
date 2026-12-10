@@ -8,8 +8,9 @@
     R(거래대금 가중 등락률, 한 종목 가중치 ≤ theme_weight_cap), B(상승 비율), S5(+leading_chg 이상 수), 상한가 수.
   - 주도: n ≥ lead_min_n, R ≥ lead_r, B ≥ lead_b, S5 ≥ lead_s5, V ≥ lead_v_krw.
   - 대장: 등락률 1위(상한가 동률이면 거래대금) 중 거래대금 ≥ leader_min_value_krw. 없으면 등락률 1위 + 미달 표시.
-  - 겹침 묶기(merge_overlap): 대장이 같고 +5% 종목이 (작은 쪽 S5의) 절반 이상 겹치면 V 큰 카드 하나로, 나머지는
-    '같이 움직인 테마'. 묶인 테마 중 주도가 있으면 남은 카드도 주도.
+  - 겹침 묶기(merge_overlap): 대장이 같고 +5% 종목이 (작은 쪽 S5의) 절반 이상 겹치면 카드 하나로, 나머지는
+    '같이 움직인 테마'. 남는 카드는 주도 테마 먼저, 그다음 V 큰 쪽(주도 아닌 큰 테마가 주도 테마를 삼켜 기준 미달
+    숫자로 '주도'가 보이지 않게, 2026-12-10 check_leading 12/10 코스닥_라이징스타).
   - 카드 순서: 주도 → R ≥ 0(card_sort: V 또는 M 순) → R < 0, 위에서 max_cards개. 업종 카드는 없다.
   - 종목 줄의 테마(best_key)는 그 종목 테마 중 가장 강한 하나(주도 > R > V).
 ■ top30(옛 규칙): 아래 1~4.
@@ -315,20 +316,19 @@ def lead_misses(st: dict, cfg: LeaderConfig) -> tuple[str, ...]:
 
 
 def _overlap_merge(cards: list[ThemeCard], cfg: LeaderConfig) -> list[ThemeCard]:
-    """대장이 같고 +leading_chg 종목이 작은 쪽 S5의 절반 이상 겹치면 V 큰 카드 하나로."""
+    """대장이 같고 +leading_chg 종목이 작은 쪽 S5의 절반 이상 겹치면 카드 하나로(주도 먼저, 그다음 V 큰 쪽)."""
     def strong(c: ThemeCard) -> set[str]:
         return {m.quote.code for m in c.members if (m.quote.change_rate or 0.0) >= cfg.leading_chg - 1e-9
                 and not m.halted}
     kept: list[ThemeCard] = []
-    for c in sorted(cards, key=lambda c: (-c.value_sum_krw, c.key)):
+    for c in sorted(cards, key=lambda c: (not c.is_leading, -c.value_sum_krw, c.key)):
         sc = strong(c)
         for i, k in enumerate(kept):
             sk = strong(k)
             if k.leader.quote.code != c.leader.quote.code or not sc or not sk:
                 continue
             if len(sc & sk) * 2 >= min(len(sc), len(sk)):
-                kept[i] = replace(k, also_moved=k.also_moved + (c.name,) + c.also_moved,
-                                  is_leading=k.is_leading or c.is_leading)
+                kept[i] = replace(k, also_moved=k.also_moved + (c.name,) + c.also_moved)
                 break
         else:
             kept.append(c)

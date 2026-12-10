@@ -468,6 +468,49 @@ class Store:
             "ORDER BY d.value_krw DESC LIMIT ?", (dt, n)).fetchall()
         return date.fromisoformat(dt), [dict(r) for r in rows]
 
+    # ------------------------------------------------------------ 테마 전체 지표(6-2단계)
+    def theme_codes(self) -> list[str]:
+        """테마 구성 합집합: 키움 테마 구성 종목 + 내 테마(assign) 종목 중 보통주."""
+        return [r[0] for r in self.conn.execute(
+            "SELECT code FROM (SELECT code FROM theme_members UNION SELECT code FROM my_theme_dict WHERE action = 'assign') "
+            "JOIN stocks USING (code) WHERE stocks.kind = 'common' ORDER BY code")]
+
+    def halted_codes(self) -> set[str]:
+        """종목 목록(ka10099) 상태에 '거래정지'가 있는 종목."""
+        return {r[0] for r in self.conn.execute("SELECT code FROM stocks WHERE state LIKE '%거래정지%'")}
+
+    def day_quotes(self, day: date, codes: Iterable[str]) -> tuple[date | None, list[dict]]:
+        """day 또는 그 전 마지막 일봉 날짜의 codes 시세(정규장 종가 close, 전일 종가 prev, 거래대금, 이름)."""
+        row = self.conn.execute("SELECT MAX(dt) FROM daily_bars WHERE dt <= ?", (day.isoformat(),)).fetchone()
+        if not row or not row[0]:
+            return None, []
+        dt = row[0]
+        out = []
+        cs = list(codes)
+        for i in range(0, len(cs), 500):
+            part = cs[i:i + 500]
+            out += [dict(r) for r in self.conn.execute(
+                "SELECT d.code, s.name, d.open, d.close, d.value_krw, "
+                "(SELECT p.close FROM daily_bars p WHERE p.code = d.code AND p.dt < d.dt ORDER BY p.dt DESC LIMIT 1) AS prev "
+                f"FROM daily_bars d JOIN stocks s USING (code) WHERE d.dt = ? AND d.code IN ({','.join('?' * len(part))})",
+                (dt, *part))]
+        return date.fromisoformat(dt), out
+
+    def value_avg(self, codes: Iterable[str], before: date, days: int = 20) -> dict[str, float]:
+        """종목별 before 전 마지막 days거래일 평균 거래대금(원). 일봉이 없으면 빠진다."""
+        out: dict[str, float] = {}
+        cs = list(codes)
+        for i in range(0, len(cs), 500):
+            part = cs[i:i + 500]
+            for r in self.conn.execute(
+                    "SELECT code, AVG(value_krw) FROM (SELECT code, value_krw, ROW_NUMBER() OVER "
+                    "(PARTITION BY code ORDER BY dt DESC) AS rn FROM daily_bars WHERE dt < ? "
+                    f"AND code IN ({','.join('?' * len(part))})) WHERE rn <= ? AND value_krw IS NOT NULL GROUP BY code",
+                    (before.isoformat(), *part, days)):
+                if r[1]:
+                    out[r[0]] = float(r[1])
+        return out
+
     def drop_classify_seen_after(self, dt: date) -> int:
         """dt의 분류 필요 중 그다음 날 이후에 쌓인 줄(장 전 응답 등)을 지운다. 그날 장중·장 마감에 쌓인 줄은 둔다."""
         with self.transaction() as c:

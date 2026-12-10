@@ -221,3 +221,12 @@ def test_csv_import_keeps_one_stock_in_two_my_themes(tmp_path):
         assert errors == []
         s.import_my_themes([(r.code, r.theme_name, r.action, r.memo) for r in rows])
         assert sorted(r["theme_name"] for r in s.my_themes()) == ["HBM", "반도체"]
+
+
+def test_merge_keeps_leading_card_over_bigger_non_leading():
+    """주도 아닌 큰 테마(종목 많고 R 낮음)가 대장이 같은 주도 테마를 삼키지 않는다: 주도 카드가 남는다."""
+    lead = [q("L0", 15.0, 800)] + [q(f"L{i}", 7.0, 200) for i in range(1, 4)]      # 주도
+    flat = [q(f"F{i}", -0.5, 900) for i in range(10)]                               # 크지만 R < 0
+    st = {x.code: ["SMALL", "BIG"] for x in lead} | {x.code: ["BIG"] for x in flat}
+    b = board(lead + flat, st, names={"SMALL": "시스템반도체", "BIG": "라이징스타"})
+    assert [(c.name, c.is_leading, c.also_moved) for c in b.cards] == [("시스템반도체", True, ("라이징스타",))]

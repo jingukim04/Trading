@@ -73,7 +73,7 @@ leader:                           # 주도센터(spec.md 4장)
   leader_min_value_krw: 10000000000   # 대장 후보 최소 거래대금 100억(없으면 등락률 1위 + '100억 미만' 표시)
   card_sort: value                # 카드 순서: 주도 → R ≥ 0(value=V 순 / multiple=M 순) → R < 0. 위에서 max_cards개
   max_cards: 12
-  merge_overlap: true             # 대장이 같고 +5% 종목이 절반 이상 겹치는 카드는 V 큰 하나로('같이 움직인 테마')
+  merge_overlap: true             # 대장이 같고 +5% 종목이 절반 이상 겹치는 카드는 하나로(주도 먼저, 그다음 V 큰 쪽; 나머지는 '같이 움직인 테마')
   avg_value_days: 20              # M(평소 대비 배수) = V / 구성 종목 직전 20거래일 평균 거래대금 합
 
 schedule:
