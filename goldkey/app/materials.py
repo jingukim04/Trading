@@ -1,0 +1,278 @@
+"""재료 수집·판정(앱 작업 스레드 안, Qt 없음). MarketService.run()이 별도 asyncio 작업으로 돌린다.
+
+- DART: 시작 때 직전 거래일~오늘 전체(src=startup, 알림 없음) → 이후 material.poll_sec(60초)마다 오늘 새 공시(src=live).
+- 새 공시(우리 종목, none 제외)마다 중요 공시 판정 + 자동 코멘트 → alerts 표. 중요하고 알림 조건이 맞으면 alert 콜백.
+- 네이버: news.poll_min(5분)마다 주도센터에 보이는 종목(대장주 + 주도 테마 구성, 상한 max_targets),
+  종목·테마를 누르면 그 종목들(종목별 cache_min 안에는 다시 안 부름).
+- 키가 없으면 그 기능만 꺼지고 상태줄에 '키 없음'.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Protocol
+
+from goldkey.config import Config
+from goldkey.dart.client import DartClient, DartError, DartLimitReached
+from goldkey.dart.disclosure import Collector
+from goldkey.db.store import Store
+from goldkey.logic import comment as cm
+from goldkey.logic import material as mt
+from goldkey.logic.session import previous_trading_day
+from goldkey.news.naver import NaverError, NaverNews, NaverStopped, fetch_for
+
+log = logging.getLogger("goldkey.materials")
+
+KIND_TEXT = {"good": "호재", "hold": "보류", "bad": "악재", "status": "상태"}
+
+
+@dataclass(frozen=True)
+class StockContext:
+    """주도센터가 아는 종목 사정(코멘트·중요 판정용)."""
+    name: str = ""
+    price: int | None = None
+    change_rate: float | None = None
+    value_krw: int | None = None
+    visible: bool = False                   # 대장주 또는 주도 테마 구성
+    top: bool = False                       # 거래대금 상위 30
+    theme: str | None = None
+    theme_leading: bool = False
+    is_leader: bool = False
+    peers: tuple[cm.Peer, ...] = ()
+    fin_fail: str | None = None
+    kki: str | None = None
+    high: str | None = None
+    golden_cross: bool = False
+
+
+class ContextSource(Protocol):
+    def material_context(self, code: str) -> StockContext: ...
+    def visible_codes(self) -> list[str]: ...
+
+
+Alert = Callable[[str, str, str], None]      # (제목, 내용, 소리 종류 disc_good·disc_hold·disc_bad·disc_status)
+
+
+class MaterialService:
+    def __init__(self, store: Store, cfg: Config, *, dart: DartClient | None, news: NaverNews | None,
+                 ctx: ContextSource, alert: Alert, now: Callable[[], datetime],
+                 changed: Callable[[], None] = lambda: None) -> None:
+        self.store, self.cfg, self.dart, self.news = store, cfg, dart, news
+        self.ctx, self._alert, self._now, self._changed = ctx, alert, now, changed
+        self.collector = Collector(dart, store, cfg, now=now) if dart else None
+        self.version = 0
+        self.disc_status = "공시: 키 없음" if dart is None else "공시: 준비 중"
+        self.news_status = "뉴스: 키 없음" if news is None else "뉴스: 대기"
+        self.muted = False
+        self._news_at: dict[str, datetime] = {}
+        self._news_wanted: list[str] = []
+        self._reaction_cache: dict[tuple[str, str, date], mt.Reaction] = {}
+        self._stopping = False
+        self.marks: dict[str, mt.MaterialMark] = {}
+
+    # ------------------------------------------------------------ 상태
+    def bump(self) -> None:
+        self.version += 1
+        self.refresh_marks()
+        self._changed()
+
+    def refresh_marks(self) -> None:
+        now = self._now()
+        start = mt.period_start(now, self.cfg.schedule.close, self.cfg.market.holidays)
+        rows = self.store.disclosures(since=start.date(), universe_only=True)
+        discs = [disc_from_row(r) for r in rows]
+        counts = self.store.news_counts(start.isoformat(timespec="seconds")) if self.cfg.material.use_news else {}
+        self.marks = mt.judge_all(discs, start, now, news_counts=counts, use_news=self.cfg.material.use_news)
+
+    # ------------------------------------------------------------ 공시
+    async def startup(self) -> None:
+        purge = self.store.purge_news((self._now() - timedelta(days=self.cfg.news.keep_days)).isoformat())
+        if purge:
+            log.info("21일 지난 뉴스 %d건 삭제", purge)
+        if self.collector is None:
+            self.refresh_marks()
+            return
+        today = self._now().date()
+        bgn = previous_trading_day(today, self.cfg.market.holidays)
+        try:
+            res = await self.collector.collect_all(bgn, today, "startup")
+            self.process(res.new, live=False)
+            self._set_disc_status(res, prefix="시작 때 수집")
+        except DartError as exc:
+            log.warning("공시 시작 수집 실패: %s", exc)
+            self.disc_status = f"공시: 오류({type(exc).__name__}), 다음 주기에 다시"
+        self.bump()
+
+    async def poll_disclosures(self) -> None:
+        if self.collector is None:
+            return
+        try:
+            res = await self.collector.collect_live(self._now().date())
+        except DartError as exc:
+            log.warning("공시 조회 실패: %s", exc)
+            self.disc_status = f"공시: 오류, 다음 주기에 다시 ({self._now():%H:%M})"
+            return
+        self.process(res.new, live=True)
+        self._set_disc_status(res)
+        if res.new:
+            self.bump()
+
+    def _set_disc_status(self, res, prefix: str = "") -> None:
+        if res.limit_hit:
+            self.disc_status = "공시: 오늘 DART 호출 멈춤선 — 멈춤"
+            return
+        miss = f" · 못 받은 {sum(res.missing.values())}건" if res.missing else ""
+        self.disc_status = f"공시 {self._now():%H:%M}" + (f" ({prefix} {len(res.new)}건)" if prefix else "") + miss
+
+    def process(self, rows: list[dict], *, live: bool) -> list[str]:
+        """새 공시(우리 종목, none 제외) → 중요 판정·코멘트 → alerts. 알림을 낸 rcept_no 목록."""
+        uni = self.collector.universe() if self.collector else set()
+        notified = []
+        for r in rows:
+            v: mt.Verdict = r.get("_verdict") or mt.classify(r["report_nm"], self.cfg.material.rules)
+            if r["code"] not in uni or v.category == "none" or self.store.has_alert(r["rcept_no"]):
+                continue
+            try:
+                imp, text = self.evaluate(r, v, live=live)
+            except Exception:                       # 코멘트 계산 실패로 수집이 멈추면 안 된다
+                log.exception("코멘트 계산 실패 %s", r["rcept_no"])
+                continue
+            first = self.store.save_alert(r["rcept_no"], r["code"], kind=imp.kind, important=imp.important,
+                                          reasons=imp.reasons, comment=text, notified=imp.notify, muted=self.muted)
+            if first and imp.notify:
+                name = r.get("corp_name") or r["code"]
+                title = f"[{KIND_TEXT.get(imp.kind, imp.kind)}] {name}"
+                body = mt.clean_title(r["report_nm"]) + ("\n" + "\n".join(text.split("\n")[:2]) if text else "")
+                self._alert(title, body, "disc_" + imp.kind)
+                notified.append(r["rcept_no"])
+        return notified
+
+    def evaluate(self, r: dict, v: mt.Verdict, *, live: bool) -> tuple[mt.Importance, str]:
+        c = self.ctx.material_context(r["code"])
+        detail = r.get("detail") or {}
+        if "error" in detail:
+            detail = {}
+        st = self.store.stock(r["code"])
+        price = c.price
+        if price is None:
+            cs = self.store.chart_stats(r["code"])
+            price = cs.prev_close if cs else None
+        mcap = st.list_count * price if st and st.list_count and price else None
+        size = size_facts(v.detail, detail, mcap)
+        a = self.cfg.alert
+        imp = mt.importance(v, visible=c.visible, top=c.top, size=size, contract_sales_pct=a.contract_sales_pct,
+                            dilution_mcap_pct=a.dilution_mcap_pct, live=live, now=self._now(),
+                            hours=(a.start, a.end), enabled=a.enabled)
+        bucket = mt.size_bucket(size, self.cfg.comment.size_edges)
+        facts = cm.CommentFacts(detail_kind=v.detail, detail=detail, mcap=mcap, theme=c.theme,
+                                theme_leading=c.theme_leading, is_leader=c.is_leader, peers=c.peers,
+                                fin_fail=c.fin_fail, kki=c.kki, high=c.high, golden_cross=c.golden_cross,
+                                change_rate=c.change_rate, value_krw=c.value_krw, rule=v.rule, bucket=bucket,
+                                reaction=self.reaction(v.rule, bucket, date.fromisoformat(r["rcept_dt"])))
+        return imp, "\n".join(cm.build(facts, self.cfg.comment.templates))
+
+    def reaction(self, rule: str, bucket: str, before: date) -> mt.Reaction:
+        """같은 규칙(·크기 구간) 지난 공시 뒤 다음 날 반응. 과거 공시 채우기는 다음 단계라 지금은 대개 '자료 없음'."""
+        key = (rule, bucket, before)
+        if key not in self._reaction_cache:
+            events = self.store.rule_events(rule, before)
+            if bucket:
+                events = [e for e in events if mt.size_bucket(size_facts_from_detail(e["detail"]),
+                                                              self.cfg.comment.size_edges) == bucket]
+            bars = {c: self.store.daily(c) for c in {e["code"] for e in events}}
+            self._reaction_cache[key] = mt.past_reaction([(e["code"], e["rcept_dt"]) for e in events], bars,
+                                                         min_n=self.cfg.comment.past_min_n)
+        return self._reaction_cache[key]
+
+    # ------------------------------------------------------------ 뉴스
+    def request_news(self, codes: list[str]) -> None:
+        """화면에서 종목·테마를 눌렀을 때(작업 스레드 루프에서 부름)."""
+        self._news_wanted = list(dict.fromkeys(codes + self._news_wanted))
+
+    async def poll_news(self, codes: list[str]) -> int:
+        if self.news is None:
+            return 0
+        if self.news.stopped:
+            self.news_status = f"뉴스: 오늘 멈춤 — {self.news.stopped_why}"
+            return 0
+        now = self._now()
+        fresh = timedelta(minutes=self.cfg.news.cache_min)
+        names = {s.code: s.name for s in (self.store.stock(c) for c in codes) if s}
+        added = 0
+        for code in codes:
+            if code not in names or now - self._news_at.get(code, datetime.min.replace(tzinfo=now.tzinfo)) < fresh:
+                continue
+            self._news_at[code] = now
+            try:
+                added += await fetch_for(self.news, self.store, code, names[code])
+            except NaverStopped:
+                break
+            except NaverError as exc:
+                log.warning("뉴스 실패 %s: %s", code, exc)
+        used = self.store.api_usage(now.date(), "naver")
+        self.news_status = (f"뉴스: 오늘 멈춤 — {self.news.stopped_why}" if self.news.stopped
+                            else f"뉴스 {now:%H:%M} · 오늘 {used:,}회")
+        if added:
+            self.bump()
+        else:
+            self._changed()
+        return added
+
+    # ------------------------------------------------------------ 루프
+    async def run(self) -> None:
+        await self._safe(self.startup())
+        last_disc = last_news = -1e9
+        loop = asyncio.get_running_loop()
+        while not self._stopping:
+            t = loop.time()
+            if self._news_wanted:
+                wanted, self._news_wanted = self._news_wanted, []
+                await self._safe(self.poll_news(wanted))
+            if t - last_disc >= self.cfg.material.poll_sec:
+                last_disc = t
+                await self._safe(self.poll_disclosures())
+            if t - last_news >= self.cfg.news.poll_min * 60:
+                last_news = t
+                await self._safe(self.poll_news(self.ctx.visible_codes()[: self.cfg.news.max_targets]))
+            await asyncio.sleep(1.0)
+
+    async def _safe(self, coro) -> None:
+        try:
+            await coro
+        except asyncio.CancelledError:
+            raise
+        except DartLimitReached as exc:
+            self.disc_status = f"공시: 멈춤 — {exc}"
+        except Exception:
+            log.exception("재료 작업 오류(다음 주기에 다시)")
+
+    def stop(self) -> None:
+        self._stopping = True
+
+
+def size_facts(kind: str, d: dict, mcap: int | None) -> mt.SizeFacts:
+    if kind == "contract":
+        return mt.SizeFacts(contract_amount=d.get("amount"), recent_sales=d.get("recent_sales"),
+                            sales_pct=d.get("sales_pct"))
+    if kind == "piic":           # 신주 수 / 증자 전 주식총수 = 현재가 기준 시가총액 대비 비율
+        return mt.SizeFacts(mcap=mcap, mcap_pct=d.get("ratio_pct"))
+    if kind in ("cb", "bw", "tsstk"):
+        amt = d.get("amount")
+        return mt.SizeFacts(issue_amount=amt, mcap=mcap, mcap_pct=mt.pct(amt, mcap))
+    return mt.SizeFacts(mcap=mcap)
+
+
+def size_facts_from_detail(d: dict) -> mt.SizeFacts:
+    return mt.SizeFacts(sales_pct=d.get("sales_pct"), mcap_pct=d.get("ratio_pct") or d.get("shares_pct"))
+
+
+def disc_from_row(r: dict) -> mt.Disc:
+    seen = datetime.fromisoformat(r["first_seen_at"])
+    at, est = mt.event_time(seen, date.fromisoformat(r["rcept_dt"]), r["seen_src"])
+    return mt.Disc(r["rcept_no"], r["code"], r.get("corp_name") or "", mt.clean_title(r["report_nm"]),
+                   date.fromisoformat(r["rcept_dt"]), at, est, r["category"], r.get("rule") or "",
+                   bool(r.get("correction")), bool(r.get("status")))

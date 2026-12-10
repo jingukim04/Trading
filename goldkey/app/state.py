@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 from goldkey.logic.badges import Gap
+from goldkey.logic.material import MaterialMark
 from goldkey.logic.session import Session
 from goldkey.logic.themes import Board
 
@@ -52,3 +53,7 @@ class Snapshot:
     unclassified: tuple[dict, ...] = ()        # 그날 분류 필요 종목(classify_needed, 지금도 내 테마가 없는 것)
     my_themes: tuple[str, ...] = ()            # 내 테마 이름 목록(넣기 메뉴용)
     links: dict[str, tuple[str, str | None]] = field(default_factory=dict)   # 키움 테마명 → (link|hide, 내 테마)
+    materials: dict[str, MaterialMark] = field(default_factory=dict)   # 재료 배지(호재·보류 / 악재만)
+    disc_status: str = ""                      # '공시 HH:MM' / '공시: 키 없음' 등
+    news_status: str = ""                      # '뉴스 HH:MM · 오늘 N회' / '뉴스: 키 없음'
+    material_ver: int = 0                      # 공시·뉴스 DB가 바뀌면 +1(패널·피드 다시 읽기)

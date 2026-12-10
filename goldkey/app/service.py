@@ -95,6 +95,7 @@ class MarketService:
         self._supply = DailyOnce(cfg.schedule, cfg.market.holidays)
         self._last_rank = self._last_flows = self._last_closed = -1e9
         self._stopping = False
+        self.materials = None                       # app/materials.MaterialService(worker가 붙임, 5단계)
 
     # ------------------------------------------------------------ 상태
     def session(self) -> Session:
@@ -129,7 +130,68 @@ class MarketService:
             kki_rule=kki_rule(self.cfg.leader), data_src=self.data_src, data_src_day=self.data_src_day,
             close_src=self.close_src, preopen=preopen, market_day=market_day,
             unclassified=tuple(self.unclassified_rows(s.data_day)),
-            my_themes=tuple(sorted(my_theme_names(self.rules, self.links))), links=dict(self.links))
+            my_themes=tuple(sorted(my_theme_names(self.rules, self.links))), links=dict(self.links),
+            **self._material_fields())
+
+    def _material_fields(self) -> dict:
+        m = self.materials
+        if m is None:
+            return {}
+        return {"materials": dict(m.marks), "disc_status": m.disc_status, "news_status": m.news_status,
+                "material_ver": m.version}
+
+    # ------------------------------------------------------------ 재료(5단계) 문맥
+    def visible_codes(self) -> list[str]:
+        """주도센터에 보이는 종목: 카드 대장주 + 주도 테마 구성(뉴스 5분 검색·중요 공시 ①)."""
+        codes = [c.leader.quote.code for c in self.board.cards]
+        for c in self.board.cards:
+            if c.is_leading:
+                codes += [m.quote.code for m in c.members]
+        return list(dict.fromkeys(codes))
+
+    def material_context(self, code: str):
+        from goldkey.app.materials import StockContext
+        from goldkey.logic import golden_cross, highs
+        from goldkey.logic.comment import Peer
+        from goldkey.logic.themes import key_name
+
+        q = self.quotes.get(code)
+        visible = code in set(self.visible_codes())
+        top = any(m.quote.code == code for m in self.board.top)
+        card = next((c for c in self.board.cards if any(m.quote.code == code for m in c.members)), None)
+        theme = leading = None
+        is_leader, peers = False, ()
+        if card is not None:
+            theme, leading, is_leader = card.name, card.is_leading, card.leader.quote.code == code
+            peers = tuple(Peer(m.quote.name, m.quote.change_rate, m.quote.value_krw)
+                          for m in card.members if m.quote.code != code)
+        else:
+            keys = resolve(code, self.stock_themes.get(code, []), self.theme_names, self.rules,
+                                 links=self.links, theme_source=self.cfg.leader.theme_source,
+                                 sector=self.sectors.get(code) or None, sector_cards=self.cfg.leader.sector_cards)[0]
+            theme = ", ".join(key_name(k, self.theme_names) for k in keys[:2]) or None
+        price = q.price if q else None
+        stats = self.store.chart_stats(code)
+        high_txt, gc = None, False
+        if stats is not None:
+            p = price or stats.prev_close
+            tb = self.cfg.three_beat
+            if p and stats.m2:
+                st = highs.evaluate(p, highs.M2(stats.m2, stats.m2_dt, stats.m2_days), self.store.ladder(code),
+                                    self._now().date(), tb.near_ratio, history_days=stats.hist_days,
+                                    min_history_days=tb.min_history_days, recent_break=stats.recent_break())
+                high_txt = st.label if st.passed else None
+            if p and stats.gc_sum_short is not None and stats.gc_sum_long is not None:
+                prep = golden_cross.CrossPrep(tb.gc_short, tb.gc_long, stats.gc_sum_short, stats.gc_sum_long,
+                                              bool(stats.gc_prev_below), stats.gc_recent_dt, stats.calc_dt)
+                gc = golden_cross.passes(prep, p)
+        kd = self.kki.get(code)
+        st_row = self.store.stock(code)
+        return StockContext(name=(q.name if q else (st_row.name if st_row else code)), price=price,
+                            change_rate=q.change_rate if q else None, value_krw=q.value_krw if q else None,
+                            visible=visible, top=top, theme=theme, theme_leading=bool(leading), is_leader=is_leader,
+                            peers=peers, fin_fail=self.fin_fail.get(code), kki=f"{kd:%Y-%m-%d}" if kd else None,
+                            high=high_txt, golden_cross=gc)
 
     def publish(self) -> None:
         self._emit(self.snapshot())
@@ -484,12 +546,16 @@ class MarketService:
             self.notice = f"준비 중 오류: {exc}"
             self.load_static()
         batch_task = asyncio.create_task(self._batch_loop())
+        mat_task = asyncio.create_task(self.materials.run()) if self.materials is not None else None
         try:
             while not self._stopping:
                 await self.step()
                 await asyncio.sleep(1.0)
         finally:
             batch_task.cancel()
+            if mat_task is not None:
+                self.materials.stop()
+                mat_task.cancel()
             await self.stop_realtime()
 
     async def step(self) -> None:
@@ -546,6 +612,10 @@ class MarketService:
         except KiwoomError as exc:
             log.warning("조회 실패: %s", exc)
             self.notice = f"조회 오류(다음 주기에 다시): {exc}"
+
+    def mark_dirty(self) -> None:
+        """재료(공시·뉴스)가 바뀌면 다음 화면 묶음에 실어 보낸다."""
+        self._dirty = True
 
     async def _batch_loop(self) -> None:
         while True:

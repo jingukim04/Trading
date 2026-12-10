@@ -60,6 +60,23 @@ def play_sound(kind: str = "alert", *, platform: str | None = None) -> None:
         log.warning("소리 실패: %s", type(exc).__name__)
 
 
+def play_named(mac: str, win: str, *, platform: str | None = None) -> None:
+    """이름으로 시스템 소리(공시 알림: 호재·보류·악재·상태마다 다르게, config alert.sounds).
+    맥은 /System/Library/Sounds/<이름>.aiff, 윈도우는 winsound 시스템 소리 별칭(SystemAsterisk 등)."""
+    plat = platform or sys.platform
+    try:
+        if plat == "darwin":
+            _popen(["afplay", f"/System/Library/Sounds/{mac}.aiff"], stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+        elif plat == "win32":
+            import winsound  # type: ignore[import-not-found]
+            winsound.PlaySound(win, winsound.SND_ALIAS | winsound.SND_ASYNC)
+        else:
+            log.info("소리: %s/%s", mac, win)
+    except Exception as exc:
+        log.warning("소리 실패: %s", type(exc).__name__)
+
+
 # ------------------------------------------------------------ 파일 잠금(앱 한 개만, data/app.lock)
 def try_lock_file(fh) -> bool:
     """열린 파일에 배타 잠금을 기다리지 않고 건다. 잡으면 True, 다른 프로세스가 쥐고 있으면 False.

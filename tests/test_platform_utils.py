@@ -36,3 +36,19 @@ def test_failures_do_not_raise(monkeypatch):
     pu.notify("t", "b", platform="darwin")
     pu.play_sound(platform="darwin")
     pu.notify("t", "b", platform="linux")
+
+
+def test_named_sounds_mac_and_windows(monkeypatch):
+    import sys
+    import types
+    rec = Rec()
+    monkeypatch.setattr(pu, "_popen", rec)
+    pu.play_named("Basso", "SystemHand", platform="darwin")
+    assert rec.calls == [["afplay", "/System/Library/Sounds/Basso.aiff"]]
+    played = []
+    fake = types.SimpleNamespace(SND_ALIAS=1, SND_ASYNC=2, PlaySound=lambda name, flags: played.append((name, flags)))
+    monkeypatch.setitem(sys.modules, "winsound", fake)
+    pu.play_named("Pop", "SystemDefault", platform="win32")
+    assert played == [("SystemDefault", 3)]
+    monkeypatch.setattr(pu, "_popen", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
+    pu.play_named("Glass", "SystemAsterisk", platform="darwin")      # 실패해도 예외 없음
