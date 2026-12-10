@@ -67,6 +67,19 @@ class LeaderConfig:
     theme_source: str = "my_first"  # my_first: 내 테마 → 연결된 키움 → 연결 안 된 키움 → 업종 / my_only: 연결 안 된 키움 안 씀
     limit_up_chg: float = 29.5      # 이 등락률 이상(상한가)끼리는 같은 등락률로 보고 거래대금 큰 쪽이 대장
     rank_min_sum_krw: int = 10_000_000_000  # 장중 보통주 상위 30 거래대금 합이 이보다 작으면 장 전 값으로 보고 안 씀
+    # 6-2단계: 주도 테마를 테마 전체 구성 종목으로 판정(logic/themes.py)
+    rule: str = "theme_wide"        # theme_wide(테마 전체 종목) | top30(옛 규칙: 상위 30 안 +4% 묶음, +5% leading_cnt개)
+    lead_min_n: int = 4             # 계산 대상 구성 종목 수
+    lead_r: float = 3.0             # 거래대금 가중 등락률(%)
+    lead_b: float = 0.6             # 상승 종목 비율
+    lead_s5: int = 2                # +leading_chg 이상 종목 수
+    lead_v_krw: int = 100_000_000_000   # 합산 거래대금
+    theme_weight_cap: float = 0.25  # R 계산 때 한 종목 가중치 상한
+    leader_min_value_krw: int = 10_000_000_000  # 대장 후보 최소 거래대금
+    card_sort: str = "value"        # value(V) | multiple(M)
+    max_cards: int = 12
+    merge_overlap: bool = True      # 대장이 같고 +5% 종목이 절반 이상 겹치는 카드는 V 큰 하나로('같이 움직인 테마')
+    avg_value_days: int = 20        # M의 평소 거래대금: 직전 N거래일 평균
 
 
 @dataclass(frozen=True)
@@ -202,6 +215,7 @@ class AlertConfig:
         "bad": {"mac": "Basso", "win": "SystemHand"},
         "status": {"mac": "Sosumi", "win": "SystemExclamation"}})
     mute_shortcut: str = "Ctrl+Shift+M"
+    visible_per_theme: int = 5               # 중요 공시 ①·뉴스 대상: 주도 테마마다 등락률 상위 N종목
 
 
 DEFAULT_TEMPLATES = {
@@ -326,6 +340,12 @@ def load_config(path: Path | None = None) -> Config:
     ld = raw.get("leader") or {}
     leader = LeaderConfig(**{f: type(getattr(LeaderConfig(), f))(ld[f]) for f in LeaderConfig.__dataclass_fields__
                              if f in ld})
+    if leader.rule not in ("theme_wide", "top30"):
+        raise ConfigError(f"leader.rule은 theme_wide 또는 top30 (받은 값 {leader.rule!r})")
+    if leader.card_sort not in ("value", "multiple"):
+        raise ConfigError(f"leader.card_sort는 value 또는 multiple (받은 값 {leader.card_sort!r})")
+    if not 0 < leader.theme_weight_cap <= 1:
+        raise ConfigError("leader.theme_weight_cap은 0보다 크고 1 이하")
     if leader.theme_source not in ("my_first", "my_only"):
         raise ConfigError(f"leader.theme_source는 my_first 또는 my_only (받은 값 {leader.theme_source!r})")
     sc = raw.get("schedule") or {}
@@ -402,7 +422,8 @@ def _load_material(raw: dict) -> tuple[MaterialConfig, NewsConfig, AlertConfig, 
     alert = AlertConfig(enabled=bool(a.get("enabled", True)), start=_hhmm(hours[0]), end=_hhmm(hours[1]),
                         contract_sales_pct=float(a.get("contract_sales_pct", 10.0)),
                         dilution_mcap_pct=float(a.get("dilution_mcap_pct", 10.0)),
-                        sounds=sounds, mute_shortcut=str(a.get("mute_shortcut", "Ctrl+Shift+M")))
+                        sounds=sounds, mute_shortcut=str(a.get("mute_shortcut", "Ctrl+Shift+M")),
+                        visible_per_theme=int(a.get("visible_per_theme", 5)))
     c = raw.get("comment") or {}
     templates = {**DEFAULT_TEMPLATES, **{str(k): str(v) for k, v in (c.get("templates") or {}).items()}}
     comment = CommentConfig(templates=templates, past_min_n=int(c.get("past_min_n", 5)),

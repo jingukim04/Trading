@@ -60,6 +60,21 @@ leader:                           # 주도센터(spec.md 4장)
                                   #           my_only: 내 테마와 연결된 키움 테마만 쓰고 나머지는 업종 또는 테마 없음
   limit_up_chg: 29.5              # 대장주: 이 등락률 이상(상한가)끼리는 같은 등락률로 보고 거래대금 큰 쪽이 대장
   rank_min_sum_krw: 10000000000   # 장중 보통주 상위 30 거래대금 합이 100억 미만이면 장 전 값으로 보고 그 회차를 안 씀
+  # 주도 테마 규칙(6-2단계). theme_wide: 테마 전체 구성 종목(보통주, 거래정지·거래대금 0 제외)으로
+  #   n ≥ lead_min_n, 거래대금 가중 등락률 R ≥ lead_r, 상승 비율 B ≥ lead_b, +leading_chg 이상 S5 ≥ lead_s5,
+  #   합산 거래대금 V ≥ lead_v_krw 이면 주도. top30: 옛 규칙(상위 30 안 +min_chg 종목 묶음, +leading_chg leading_cnt개)
+  rule: top30                     # 6-2단계 작업 중: 수집·화면이 끝나면 theme_wide로
+  lead_min_n: 4
+  lead_r: 3.0
+  lead_b: 0.6
+  lead_s5: 2
+  lead_v_krw: 100000000000        # 1,000억
+  theme_weight_cap: 0.25          # R: 한 종목 가중치 상한(대형주 하나가 테마를 좌우하지 않게)
+  leader_min_value_krw: 10000000000   # 대장 후보 최소 거래대금 100억(없으면 등락률 1위 + '100억 미만' 표시)
+  card_sort: value                # 카드 순서: 주도 → R ≥ 0(value=V 순 / multiple=M 순) → R < 0. 위에서 max_cards개
+  max_cards: 12
+  merge_overlap: true             # 대장이 같고 +5% 종목이 절반 이상 겹치는 카드는 V 큰 하나로('같이 움직인 테마')
+  avg_value_days: 20              # M(평소 대비 배수) = V / 구성 종목 직전 20거래일 평균 거래대금 합
 
 schedule:
   premarket_open: "08:00"
@@ -185,6 +200,7 @@ alert:                            # 중요 공시 알림·소리
     bad: {mac: Basso, win: SystemHand}
     status: {mac: Sosumi, win: SystemExclamation}
   mute_shortcut: "Ctrl+Shift+M"   # 음소거 단축키(맥에서는 ⌘⇧M)
+  visible_per_theme: 5            # 중요 공시 ①·뉴스 대상: 카드 대장 + 주도 테마마다 등락률 상위 N종목 + 거래대금 상위 30
 
 comment:                          # 자동 코멘트: 확인된 사실·계산값만, 지시 표현 금지(banned_words가 틀에 있으면 오류)
   past_min_n: 5                   # 과거 반응 평균은 이 건수 이상일 때만
