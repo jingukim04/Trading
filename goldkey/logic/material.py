@@ -1,6 +1,8 @@
 """재료: 공시 분류, 재료 기간·판정, 중요 공시 판정(순수 함수, 입출력 없음).
 
 - 분류 규칙은 config.yaml `material.rules`(위에서부터 처음 맞는 규칙). 기본값은 DEFAULT_RULES와 같다.
+- 규칙: any 중 하나 + (also가 있으면 also 중 하나도) 있고 not이 하나도 없으면 맞음. demote 규칙(자회사 공시 등)은
+  분류 규칙과 따로, 제목에 맞으면 good·bad를 그 규칙의 cat(hold)으로 낮추고 상태 공시가 아니게 한다.
 - 제목 비교는 공백·가운뎃점(ㆍ·・∙)을 지운 글자로 한다. 앞의 [기재정정]·[첨부정정] 같은 대괄호는 떼고 정정 표시.
 - 공시 시각: DART 응답에는 접수 시각이 없어 처음 본 시각(first_seen_at)을 쓴다. 앱이 60초 조회로 직접 보지 못한
   공시(앱 시작·밤·--date 수집, 또는 접수일 뒤에 처음 본 것)는 min(처음 본 시각, 접수일 23:59:59)으로 보고 '시각 추정'.
@@ -31,9 +33,13 @@ class Rule:
     status: bool = False                  # 상태 공시(매매거래정지·관리종목 등): 알림 종류 status
     periodic: bool = False                # 정기공시: 그날 밤 재무 다시 받기
     detail: str = ""                      # piic(유상증자 방식) / cb / bw / tsstk / contract
+    also: tuple[str, ...] = ()            # 있으면 이 중 하나도 제목에 있어야 맞음(any와 함께, AND)
+    demote: bool = False                  # 낮춤 규칙: 맞으면 good·bad → cat, 상태 공시 아님(분류 규칙으로는 안 씀)
 
     def matches(self, key: str) -> bool:
-        return any(_norm(k) in key for k in self.any) and not any(_norm(k) in key for k in self.not_)
+        return (any(_norm(k) in key for k in self.any)
+                and (not self.also or any(_norm(k) in key for k in self.also))
+                and not any(_norm(k) in key for k in self.not_))
 
 
 def rule_from_dict(d: Mapping) -> Rule:
@@ -47,7 +53,8 @@ def rule_from_dict(d: Mapping) -> Rule:
     if not anys:
         raise ValueError(f"material.rules '{d.get('name')}': any가 비었습니다")
     return Rule(str(d.get("name") or anys[0]), cat, anys, tuple(str(x) for x in (d.get("not") or ())),
-                bool(d.get("status", False)), bool(d.get("periodic", False)), detail)
+                bool(d.get("status", False)), bool(d.get("periodic", False)), detail,
+                tuple(str(x) for x in (d.get("also") or ())), bool(d.get("demote", False)))
 
 
 def _R(name, cat, any_, not_=(), **kw) -> Rule:
@@ -58,7 +65,15 @@ def _R(name, cat, any_, not_=(), **kw) -> Rule:
 DEFAULT_RULES: tuple[Rule, ...] = (
     _R("결과·상황·변동 보고", "none", ["결과보고서", "상황보고서", "거래계획보고서", "실적보고서", "소유주식변동신고서",
                                    "주주명부폐쇄", "기준일설정", "주주총회소집"]),
+    _R("자회사 공시(한 단계 낮춤)", "hold", ["자회사의주요경영사항", "종속회사의주요경영사항"], demote=True),
     _R("지정·정지 해제", "hold", ["지정해제", "정지해제", "거래재개"]),
+    _R("기술적 매매거래정지(병합·분할·액면·전자등록)", "none", ["매매거래정지"],
+       ["상장적격성", "관리종목", "상장폐지", "불성실공시", "투자경고", "투자위험"],
+       also=("병합", "분할", "액면", "전자등록")),
+    _R("우선주 상태 공시", "none", ["우선주", "종류주"],
+       also=("매매거래정지", "관리종목", "상장적격성", "불성실공시", "투자경고", "투자위험", "단기과열", "투자주의환기",
+             "상장폐지")),
+    _R("회생·파산", "bad", ["회생절차", "파산", "재산보전처분", "포괄금지명령"], status=True),
     _R("상태 공시", "bad", ["매매거래정지", "관리종목지정", "상장적격성실질심사", "불성실공시법인지정", "투자경고종목지정",
                         "투자위험종목지정", "단기과열종목지정", "단기과열완화장치", "투자주의환기종목지정", "상장폐지"],
        status=True),
@@ -137,12 +152,17 @@ def classify(report_nm: str, rules: Sequence[Rule] = DEFAULT_RULES, *, piic_meth
     body, prefixes = split_prefix(report_nm)
     correction = any("정정" in p for p in prefixes)
     key = _norm(body)
+    demote = next((r for r in rules if r.demote and r.matches(key)), None)
     for r in rules:
-        if r.matches(key):
-            cat, name = r.cat, r.name
+        if not r.demote and r.matches(key):
+            cat, name, status = r.cat, r.name, r.status
             if r.detail == "piic":
                 cat, name = piic_category(piic_method)
-            return Verdict(cat, name, correction, r.status, r.periodic, r.detail)
+            if demote is not None and cat != "none":
+                if cat in ("good", "bad"):
+                    cat = demote.cat
+                name, status = f"{name}(자회사)", False
+            return Verdict(cat, name, correction, status, r.periodic, r.detail)
     return Verdict("none", "", correction)
 
 
