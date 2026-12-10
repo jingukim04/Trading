@@ -233,3 +233,62 @@ CREATE TABLE IF NOT EXISTS api_usage (
     count  INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, source)
 );
+
+-- ===== 5단계: 재료(DART 공시·네이버 뉴스) (docs/design.md 2.4) =====
+-- 공시: 유가·코스닥 전부(universe 밖 포함, 쪽 넘김의 '이미 본 건수'를 맞추려고). 화면·판정은 universe로 거른다. 계속 보관
+CREATE TABLE IF NOT EXISTS disclosures (
+    rcept_no      TEXT PRIMARY KEY,
+    corp_code     TEXT,
+    code          TEXT,                         -- stock_code(6자리), 없으면 ''
+    corp_name     TEXT,
+    corp_cls      TEXT,                         -- Y 유가 / K 코스닥
+    report_nm     TEXT NOT NULL,                -- 응답 그대로(앞 [기재정정] 등 포함)
+    rcept_dt      TEXT NOT NULL,                -- 접수일 YYYY-MM-DD
+    flr_nm        TEXT,
+    rm            TEXT,
+    first_seen_at TEXT NOT NULL,                -- 처음 본 시각(응답에 접수 시각이 없음)
+    seen_src      TEXT NOT NULL,                -- live(60초 조회) / startup(앱 시작) / night(밤 작업) / manual(--date)
+    category      TEXT NOT NULL DEFAULT 'none', -- good / bad / hold / none
+    rule          TEXT,                         -- 맞은 규칙 이름
+    correction    INTEGER NOT NULL DEFAULT 0,   -- [기재정정]·[첨부정정]
+    status        INTEGER NOT NULL DEFAULT 0,   -- 상태 공시(매매거래정지·관리종목 등)
+    periodic      INTEGER NOT NULL DEFAULT 0,   -- 정기공시
+    detail        TEXT                          -- 숫자(JSON): 유상증자 방식·CB 권면총액·공급계약 금액 등
+);
+CREATE INDEX IF NOT EXISTS idx_disclosures_day ON disclosures(rcept_dt, corp_cls);
+CREATE INDEX IF NOT EXISTS idx_disclosures_code ON disclosures(code, rcept_dt);
+CREATE INDEX IF NOT EXISTS idx_disclosures_rule ON disclosures(rule);
+
+-- 네이버 뉴스: 제목·링크·시각만(네이버 약관). fetched_at 21일 지나면 밤 작업이 지움
+CREATE TABLE IF NOT EXISTS news (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    code        TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    link        TEXT NOT NULL,
+    pub_at      TEXT,
+    fetched_at  TEXT NOT NULL,
+    UNIQUE (code, link)
+);
+CREATE INDEX IF NOT EXISTS idx_news_code ON news(code, pub_at);
+
+-- 정기공시(사업·반기·분기보고서, 감사보고서)를 본 종목: 그날 밤 job finance --queued가 재무를 다시 받는다
+CREATE TABLE IF NOT EXISTS finance_refresh (
+    code       TEXT PRIMARY KEY,
+    rcept_no   TEXT,
+    report_nm  TEXT,
+    queued_at  TEXT NOT NULL,
+    done_at    TEXT
+);
+
+-- 중요 공시 판정·알림·자동 코멘트 기록(같은 공시는 한 번만 알림)
+CREATE TABLE IF NOT EXISTS alerts (
+    rcept_no   TEXT PRIMARY KEY,
+    code       TEXT,
+    created_at TEXT NOT NULL,
+    kind       TEXT NOT NULL,                   -- good / hold / bad / status / none
+    important  INTEGER NOT NULL DEFAULT 0,
+    reasons    TEXT NOT NULL DEFAULT '[]',      -- JSON: visible / contract / dilution / status
+    comment    TEXT,                            -- 자동 코멘트(줄바꿈으로 2~4줄)
+    notified   INTEGER NOT NULL DEFAULT 0,      -- 알림을 냈는지
+    muted      INTEGER NOT NULL DEFAULT 0       -- 음소거로 소리를 안 냈는지
+);

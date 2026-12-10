@@ -657,3 +657,161 @@ class Store:
         from goldkey.logic.finance import reason_text
         _, rows = self.finance_screen()
         return {c: reason_text(v["reasons"]) for c, v in rows.items() if not v["passed"]}
+
+    # ------------------------------------------------------------ 5단계: 공시·뉴스·알림
+    def add_disclosures(self, rows: Iterable[dict]) -> list[str]:
+        """새 공시만 넣고(INSERT OR IGNORE, first_seen_at은 첫 값 유지) 새로 들어간 rcept_no를 돌려준다."""
+        rows = list(rows)
+        if not rows:
+            return []
+        have = self.known_rcept_nos(r["rcept_no"] for r in rows)
+        new = [r for r in rows if r["rcept_no"] not in have]
+        cols = ("rcept_no", "corp_code", "code", "corp_name", "corp_cls", "report_nm", "rcept_dt", "flr_nm", "rm",
+                "first_seen_at", "seen_src", "category", "rule", "correction", "status", "periodic", "detail")
+        with self.conn:
+            self.conn.executemany(
+                f"INSERT OR IGNORE INTO disclosures ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                [tuple(_disc_value(r, c) for c in cols) for r in new])
+        return [r["rcept_no"] for r in new]
+
+    def known_rcept_nos(self, nos: Iterable[str]) -> set[str]:
+        nos = list(dict.fromkeys(nos))
+        out: set[str] = set()
+        for i in range(0, len(nos), 500):
+            part = nos[i:i + 500]
+            out |= {r[0] for r in self.conn.execute(
+                f"SELECT rcept_no FROM disclosures WHERE rcept_no IN ({','.join('?' * len(part))})", part)}
+        return out
+
+    def disclosure_count(self, day: date, corp_cls: str) -> int:
+        r = self.conn.execute("SELECT COUNT(*) FROM disclosures WHERE rcept_dt = ? AND corp_cls = ?",
+                              (day.isoformat(), corp_cls)).fetchone()
+        return int(r[0])
+
+    def set_disclosure_class(self, rcept_no: str, *, category: str, rule: str, correction: bool, status: bool,
+                             periodic: bool, detail: dict | None = None) -> None:
+        with self.conn:
+            self.conn.execute(
+                "UPDATE disclosures SET category = ?, rule = ?, correction = ?, status = ?, periodic = ?, "
+                "detail = COALESCE(?, detail) WHERE rcept_no = ?",
+                (category, rule, int(correction), int(status), int(periodic),
+                 json.dumps(detail, ensure_ascii=False) if detail is not None else None, rcept_no))
+
+    def disclosures(self, *, since: date | None = None, day: date | None = None, codes: Iterable[str] | None = None,
+                    universe_only: bool = False, limit: int | None = None) -> list[dict]:
+        """공시 줄(최신 먼저) + alerts(중요·코멘트) + universe 여부(in_universe)."""
+        where, args = [], []
+        if since is not None:
+            where.append("d.rcept_dt >= ?")
+            args.append(since.isoformat())
+        if day is not None:
+            where.append("d.rcept_dt = ?")
+            args.append(day.isoformat())
+        if codes is not None:
+            cs = list(codes)
+            if not cs:
+                return []
+            where.append(f"d.code IN ({','.join('?' * len(cs))})")
+            args += cs
+        if universe_only:
+            where.append("s.code IS NOT NULL")
+        sql = ("SELECT d.*, a.important, a.reasons, a.comment, a.kind AS alert_kind, "
+               "CASE WHEN s.code IS NULL THEN 0 ELSE 1 END AS in_universe FROM disclosures d "
+               "LEFT JOIN alerts a ON a.rcept_no = d.rcept_no "
+               "LEFT JOIN stocks s ON s.code = d.code AND s.kind = 'common' AND s.active = 1 "
+               "AND s.market IN ('KOSPI', 'KOSDAQ')"
+               + (" WHERE " + " AND ".join(where) if where else "")
+               + " ORDER BY d.first_seen_at DESC, d.rcept_no DESC" + (f" LIMIT {int(limit)}" if limit else ""))
+        out = []
+        for r in self.conn.execute(sql, args):
+            d = dict(r)
+            d["detail"] = json.loads(d["detail"]) if d.get("detail") else {}
+            d["reasons"] = json.loads(d["reasons"]) if d.get("reasons") else []
+            out.append(d)
+        return out
+
+    def rule_events(self, rule: str, before: date) -> list[dict]:
+        """같은 규칙의 지난 공시(과거 반응 계산용, 정정 제외, universe 종목만)."""
+        rows = self.conn.execute(
+            "SELECT d.code, d.rcept_dt, d.detail FROM disclosures d JOIN stocks s ON s.code = d.code "
+            "WHERE d.rule = ? AND d.rcept_dt < ? AND d.correction = 0 AND s.kind = 'common'",
+            (rule, before.isoformat()))
+        return [{"code": r["code"], "rcept_dt": date.fromisoformat(r["rcept_dt"]),
+                 "detail": json.loads(r["detail"]) if r["detail"] else {}} for r in rows]
+
+    def queue_finance(self, code: str, rcept_no: str, report_nm: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO finance_refresh (code, rcept_no, report_nm, queued_at, done_at) VALUES (?, ?, ?, ?, NULL) "
+                "ON CONFLICT(code) DO UPDATE SET rcept_no = excluded.rcept_no, report_nm = excluded.report_nm, "
+                "queued_at = excluded.queued_at, done_at = NULL", (code, rcept_no, report_nm, now_iso()))
+
+    def queued_finance(self) -> list[str]:
+        return [r[0] for r in self.conn.execute(
+            "SELECT code FROM finance_refresh WHERE done_at IS NULL ORDER BY queued_at, code")]
+
+    def mark_finance_done(self, codes: Iterable[str] | None = None) -> int:
+        with self.conn:
+            if codes is None:
+                cur = self.conn.execute("UPDATE finance_refresh SET done_at = ? WHERE done_at IS NULL", (now_iso(),))
+            else:
+                cur = self.conn.executemany("UPDATE finance_refresh SET done_at = ? WHERE code = ? AND done_at IS NULL",
+                                            [(now_iso(), c) for c in codes])
+        return cur.rowcount
+
+    def add_news(self, code: str, items: Iterable[tuple[str, str, str | None]], fetched_at: str | None = None) -> int:
+        """(title, link, pub_at) 목록을 넣고 새로 들어간 수를 돌려준다."""
+        ts = fetched_at or now_iso()
+        before = self.conn.total_changes
+        with self.conn:
+            self.conn.executemany("INSERT OR IGNORE INTO news (code, title, link, pub_at, fetched_at) "
+                                  "VALUES (?, ?, ?, ?, ?)", [(code, t, ln, p, ts) for t, ln, p in items])
+        return self.conn.total_changes - before
+
+    def news_for(self, codes: Iterable[str], since: str | None = None, limit: int = 200) -> list[dict]:
+        cs = list(codes)
+        if not cs:
+            return []
+        sql = f"SELECT code, title, link, pub_at, fetched_at FROM news WHERE code IN ({','.join('?' * len(cs))})"
+        args: list = list(cs)
+        if since:
+            sql += " AND COALESCE(pub_at, fetched_at) > ?"
+            args.append(since)
+        sql += f" ORDER BY COALESCE(pub_at, fetched_at) DESC LIMIT {int(limit)}"
+        return [dict(r) for r in self.conn.execute(sql, args)]
+
+    def news_counts(self, since: str) -> dict[str, int]:
+        return {r[0]: r[1] for r in self.conn.execute(
+            "SELECT code, COUNT(*) FROM news WHERE COALESCE(pub_at, fetched_at) > ? GROUP BY code", (since,))}
+
+    def purge_news(self, before: str) -> int:
+        """fetched_at이 before보다 오래된 뉴스를 지운다(네이버 약관 21일)."""
+        with self.conn:
+            return self.conn.execute("DELETE FROM news WHERE fetched_at < ?", (before,)).rowcount
+
+    def save_alert(self, rcept_no: str, code: str, *, kind: str, important: bool, reasons: Iterable[str],
+                   comment: str, notified: bool, muted: bool) -> bool:
+        """처음이면 넣고 True, 이미 있으면(같은 공시) False."""
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO alerts (rcept_no, code, created_at, kind, important, reasons, comment, notified, "
+                "muted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (rcept_no, code, now_iso(), kind, int(important), json.dumps(list(reasons)), comment, int(notified),
+                 int(muted)))
+        return cur.rowcount == 1
+
+    def has_alert(self, rcept_no: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM alerts WHERE rcept_no = ?", (rcept_no,)).fetchone() is not None
+
+
+def _disc_value(r: dict, col: str):
+    v = r.get(col)
+    if col == "detail":
+        return json.dumps(v, ensure_ascii=False) if v else None
+    if col in ("correction", "status", "periodic"):
+        return int(bool(v))
+    if col == "category":
+        return v or "none"
+    if col == "code":
+        return v or ""
+    return v
