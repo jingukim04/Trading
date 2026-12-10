@@ -5,7 +5,8 @@
            ③ job daily(밤에 맥이 자고 있어 빠진 전날 봉 채우기 + 새 상장 백필)
            ④ job base-close(아직 오늘 기준가가 없으면 auto.base_close_retry_min마다, auto.base_close_until까지)
            ⑤ 주도센터 앱(`run --auto`)으로 이 프로세스를 바꾼다(exec). 맥이 잠들지 않게 하는 caffeinate는 plist가 감싼다.
-- night:   job daily, 그 주 마지막 장 운영일(보통 금요일)이면 이어서 job finance(DART 수집·판정).
+- night:   job daily → job disclosures(그날 공시 전체·분류, 21일 지난 뉴스 삭제) → 그 주 마지막 장 운영일(보통 금요일)이면
+           job finance(DART 재무 전체), 아니면 job finance --queued(정기공시를 본 종목만). 실패해도 다음 단계는 한다.
 - 아침·밤 작업이 겹치지 않게 data/auto.lock을 잡는다(늦게 온 쪽이 auto.lock_wait_min까지 기다림).
 - 단계가 실패하면 platform_utils.notify로 알린다(키·토큰은 넣지 않는다).
 흐름은 OS와 무관하다. OS 전용 내용(launchd, caffeinate)은 deploy/macos에만 둔다.
@@ -169,12 +170,18 @@ def run_night(cfg: Config, deps: Deps) -> int:
         rc = _step("job daily", ["job", "daily"], deps)
         _notify_rc("job daily", rc, deps, "실패 종목이 있음" if rc == 2 else f"실패(rc {rc})")
         worst = rc
-        # 그 주 마지막 장 운영일 밤(보통 금요일, 금요일이 휴장이면 목요일): DART 재무·감사의견 수집과 판정
+        rc = _step("job disclosures", ["job", "disclosures"], deps)
+        _notify_rc("job disclosures", rc, deps, "쪽 상한·DART 호출 멈춤선" if rc == 2 else f"실패(rc {rc})")
+        worst = max(worst, rc)
+        # 그 주 마지막 장 운영일 밤(보통 금요일, 금요일이 휴장이면 목요일): DART 재무·감사의견 전체 수집과 판정
         if is_last_trading_day_of_week(now.date(), cfg.market.holidays):
-            rc = _step("job finance", ["job", "finance"], deps)
-            _notify_rc("job finance", rc, deps, "일부 실패 또는 DART 호출 멈춤선" if rc == 2 else f"실패(rc {rc})")
-            worst = max(worst, rc)
-        return worst
+            argv = ["job", "finance"]
+        else:                                          # 다른 날은 정기공시를 본 종목만
+            argv = ["job", "finance", "--queued"]
+        name = " ".join(argv)
+        rc = _step(name, argv, deps)
+        _notify_rc(name, rc, deps, "일부 실패 또는 DART 호출 멈춤선" if rc == 2 else f"실패(rc {rc})")
+        return max(worst, rc)
     finally:
         _unlock(fh)
 

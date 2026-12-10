@@ -93,7 +93,7 @@ def test_app_not_launched_when_running_or_after_close(tmp_path):
 
 def test_night_runs_daily(tmp_path):
     d, _, notes, _ = deps(tmp_path, datetime(2026, 12, 9, 20, 30, tzinfo=KST))
-    assert auto.run_night(CFG, d) == 0 and d.calls == [["job", "daily"]] and notes == []
+    assert auto.run_night(CFG, d) == 0 and d.calls == [["job", "daily"], ["job", "disclosures"], ["job", "finance", "--queued"]] and notes == []
 
 
 def test_morning_stocks_failure_notifies_and_continues(tmp_path):
@@ -105,7 +105,7 @@ def test_morning_stocks_failure_notifies_and_continues(tmp_path):
 
 def test_night_friday_runs_finance(tmp_path):
     d, _, notes, _ = deps(tmp_path, datetime(2026, 12, 11, 20, 30, tzinfo=KST))          # 금요일
-    assert auto.run_night(CFG, d) == 0 and d.calls == [["job", "daily"], ["job", "finance"]]
+    assert auto.run_night(CFG, d) == 0 and d.calls == [["job", "daily"], ["job", "disclosures"], ["job", "finance"]]
     d, _, notes, _ = deps(tmp_path, datetime(2026, 12, 11, 20, 30, tzinfo=KST), {"job finance": [2]})
     assert auto.run_night(CFG, d) == 2 and "job finance" in notes[0]
 
@@ -113,10 +113,10 @@ def test_night_friday_runs_finance(tmp_path):
 def test_night_thursday_runs_finance_when_friday_is_holiday(tmp_path):
     d, _, _, _ = deps(tmp_path, datetime(2026, 12, 24, 20, 30, tzinfo=KST))   # 12/25(금) 휴장 → 목요일
     auto.run_night(CFG, d)
-    assert d.calls == [["job", "daily"], ["job", "finance"]]
+    assert d.calls == [["job", "daily"], ["job", "disclosures"], ["job", "finance"]]
     d, _, _, _ = deps(tmp_path, datetime(2026, 12, 23, 20, 30, tzinfo=KST))   # 수요일은 안 함
     auto.run_night(CFG, d)
-    assert d.calls == [["job", "daily"]]
+    assert d.calls == [["job", "daily"], ["job", "disclosures"], ["job", "finance", "--queued"]]
 
 
 def test_lock_waits_then_gives_up(tmp_path):
@@ -134,7 +134,7 @@ def test_lock_waits_then_gives_up(tmp_path):
         platform_utils.unlock_file(holder)
         holder.close()
     d, _, notes, _ = deps(tmp_path, datetime(2026, 12, 9, 20, 30, tzinfo=KST))
-    assert auto.run_night(CFG, d) == 0 and d.calls == [["job", "daily"]]        # 풀리면 바로 실행
+    assert auto.run_night(CFG, d) == 0 and d.calls[0] == ["job", "daily"]        # 풀리면 바로 실행
 
 
 def render(kind):
@@ -169,3 +169,9 @@ def test_auto_config_loads(tmp_path):
     y.write_text('auto: {base_close_retry_min: 3, base_close_until: "08:50", quit_at: ""}\n', encoding="utf-8")
     a = load_config(y).auto
     assert (a.base_close_retry_min, a.base_close_until, a.quit_at) == (3, time(8, 50), None)
+
+
+def test_night_disclosures_failure_still_runs_finance(tmp_path):
+    d, _, notes, _ = deps(tmp_path, datetime(2026, 12, 9, 20, 30, tzinfo=KST), {"job disclosures": [1]})
+    assert auto.run_night(CFG, d) == 1
+    assert d.calls[-1] == ["job", "finance", "--queued"] and "job disclosures" in notes[0]
