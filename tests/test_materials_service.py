@@ -110,3 +110,43 @@ async def test_news_cache_and_title_filter(store):
     await svc.poll_news(["000001"])
     assert calls == ["가", "가"] and svc.news_status.startswith("뉴스 09:06")
     assert [n["title"] for n in store.news_for(["000001"])] == ["가 수주"]
+
+
+def test_reclassify_rebuilds_only_unnotified_alerts(store):
+    """--reclassify: 알림이 나간 alerts는 그대로, 안 나간 것은 새 분류로 중요 판정·코멘트를 다시(none이면 지움),
+    alerts가 없던 공시가 재료 분류가 되면 새로 만든다(알림 없음)."""
+    from goldkey.jobs.disclosures import reclassify
+
+    def disc(no, code, title, cat, rule, status=False):
+        return {"rcept_no": no, "corp_code": "1", "code": code, "corp_name": "가", "corp_cls": "Y", "report_nm": title,
+                "rcept_dt": "2026-12-10", "flr_nm": "", "rm": "", "first_seen_at": "2026-12-10T10:00:00+09:00",
+                "seen_src": "live", "category": cat, "rule": rule, "status": status}
+    store.add_disclosures([
+        disc("A", "000001", "주요사항보고서(자기주식처분결정)(자회사의 주요경영사항)", "bad", "자기주식 처분"),
+        disc("B", "000001", "주요사항보고서(전환사채권발행결정)(자회사의 주요경영사항)", "bad", "전환사채 발행"),
+        disc("C", "000001", "주권매매거래정지 (주식의 병합, 분할 등 전자등록 변경, 말소)", "bad", "상태 공시", True),
+        disc("D", "000001", "주요사항보고서(회생절차개시신청)", "none", ""),
+        disc("E", "000002", "기타경영사항(자율공시) (재산보전처분 및 포괄금지명령 신청에 대한 결정)", "hold", "기타 경영사항"),
+        disc("F", "000002", "무상증자결정", "hold", "무상증자")])
+    for no, code, kind, reasons, notified in (("A", "000001", "bad", ["visible"], True),
+                                              ("B", "000001", "bad", ["visible"], False),
+                                              ("C", "000001", "status", ["visible", "status"], False),
+                                              ("E", "000002", "hold", ["visible", "status"], False),
+                                              ("F", "000002", "hold", ["visible"], False)):
+        store.save_alert(no, code, kind=kind, important=True, reasons=reasons, comment="옛 코멘트",
+                         notified=notified, muted=False)
+    changed, alerts = reclassify(store, Config(), since=datetime(2026, 12, 10).date(),
+                                 now=datetime(2026, 12, 10, 19, 40, tzinfo=KST))
+    assert sum(changed.values()) == 5                                      # F는 분류 그대로
+    assert alerts == {"알림 나감 → 그대로": 1, "다시 만듦": 2, "none이 되어 지움": 1, "새로 만듦": 1}
+    a = store.alert_row("A")
+    assert (a["kind"], a["comment"], a["notified"]) == ("bad", "옛 코멘트", 1)           # 나간 알림은 기록 그대로
+    b = store.alert_row("B")
+    assert (b["kind"], b["important"], b["reasons"], b["notified"]) == ("hold", 1, ["visible"], 0)
+    assert b["comment"] != "옛 코멘트" and "과거 자료 없음" in b["comment"] and "주도" not in b["comment"]
+    assert store.alert_row("C") is None                                     # 기술적 정지 → none → 지움
+    d = store.alert_row("D")
+    assert (d["kind"], d["important"], d["notified"]) == ("status", 0, 0)    # 보였는지 모름 → ①④ 없음
+    e = store.alert_row("E")
+    assert (e["kind"], e["reasons"]) == ("status", ["visible", "status"])    # 보이던 종목 → ①④ 이어받음
+    assert store.alert_row("F")["comment"] == "옛 코멘트"                    # 분류가 안 바뀐 공시는 손대지 않음

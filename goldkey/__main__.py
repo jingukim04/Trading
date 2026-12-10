@@ -120,9 +120,11 @@ async def _disclosures(args: argparse.Namespace) -> int:
     with Store.open(cfg) as store:
         if args.reclassify:
             since = now_kst().date() - timedelta(days=args.days)
-            changed = reclassify(store, cfg, since=since)
+            changed, alerts = reclassify(store, cfg, since=since)
             print(f"{since} 이후 공시 다시 분류(DART 호출 없음): 바뀜 {sum(changed.values())}건 "
                   + (", ".join(f"{k} {v}" for k, v in sorted(changed.items())) or ""))
+            if alerts:
+                print("중요 판정·코멘트(alerts): " + ", ".join(f"{k} {v}" for k, v in sorted(alerts.items())))
             return 0
         day = datetime.strptime(args.date, "%Y%m%d").date() if args.date else now_kst().date()
         src = "manual" if args.date else "night"

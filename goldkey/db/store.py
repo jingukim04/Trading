@@ -800,6 +800,28 @@ class Store:
                  int(muted)))
         return cur.rowcount == 1
 
+    def alert_row(self, rcept_no: str) -> dict | None:
+        r = self.conn.execute("SELECT * FROM alerts WHERE rcept_no = ?", (rcept_no,)).fetchone()
+        if r is None:
+            return None
+        d = dict(r)
+        d["reasons"] = json.loads(d["reasons"]) if d.get("reasons") else []
+        return d
+
+    def replace_alert(self, rcept_no: str, *, kind: str, important: bool, reasons: Iterable[str], comment: str) -> bool:
+        """알림이 아직 안 나간(notified=0) 기록만 새 판정·코멘트로 바꾼다. 바꿨으면 True."""
+        with self.conn:
+            cur = self.conn.execute(
+                "UPDATE alerts SET kind = ?, important = ?, reasons = ?, comment = ?, created_at = ? "
+                "WHERE rcept_no = ? AND notified = 0",
+                (kind, int(important), json.dumps(list(reasons)), comment, now_iso(), rcept_no))
+        return cur.rowcount == 1
+
+    def delete_unnotified_alert(self, rcept_no: str) -> bool:
+        with self.conn:
+            cur = self.conn.execute("DELETE FROM alerts WHERE rcept_no = ? AND notified = 0", (rcept_no,))
+        return cur.rowcount == 1
+
     def has_alert(self, rcept_no: str) -> bool:
         return self.conn.execute("SELECT 1 FROM alerts WHERE rcept_no = ?", (rcept_no,)).fetchone() is not None
 

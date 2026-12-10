@@ -50,17 +50,57 @@ async def run_disclosures(dart: DartClient, store: Store, cfg: Config, *, day: d
     return res
 
 
-def reclassify(store: Store, cfg: Config, *, since: date) -> Counter:
-    """저장된 공시를 지금 규칙으로 다시 분류(유상증자는 저장된 방식 detail.method). 바뀐 (전 → 후) 수."""
+def reclassify(store: Store, cfg: Config, *, since: date, now: datetime | None = None) -> tuple[Counter, Counter]:
+    """저장된 공시를 지금 규칙으로 다시 분류(유상증자는 저장된 방식 detail.method). (바뀐 전 → 후 수, alerts 처리 수).
+
+    분류가 바뀐 우리 종목 공시의 alerts:
+    - 알림이 이미 나간 것(notified=1)은 그때의 기록이라 그대로 둔다.
+    - 안 나간 것은 새 분류로 중요 판정·코멘트를 다시 만든다(none이 되면 지움). 앱 없이 DB로만 만들므로 가격은 전일 종가,
+      오늘 등락·같은 테마 종목·주도 여부는 빠진다. 주도센터에 보였는지는 기존 이유로 이어받는다
+      ('status' 이유가 있었으면 보이는 종목, 'visible'만 있었으면 상위 30 종목으로 본다).
+    - alerts가 없던 공시가 none 아닌 분류가 되면 새로 만든다(알림 없음, 보였는지 모름 → ①④ 없이 ②③만).
+    """
+    from goldkey.app.materials import DbContext, MaterialService
+    from goldkey.clock import now_kst
+
+    now = now or now_kst()
     changed: Counter = Counter()
+    alerts: Counter = Counter()
+    ctx = None
+    svc = None
+    uni = {s.code for s in store.universe()}
     for r in store.disclosures(since=since):
         v = mt.classify(r["report_nm"], cfg.material.rules, piic_method=(r.get("detail") or {}).get("method"))
-        if (v.category, v.rule, v.correction, v.status, v.periodic) != (
+        if (v.category, v.rule, v.correction, v.status, v.periodic) == (
                 r["category"], r["rule"] or "", bool(r["correction"]), bool(r["status"]), bool(r["periodic"])):
-            store.set_disclosure_class(r["rcept_no"], category=v.category, rule=v.rule, correction=v.correction,
-                                       status=v.status, periodic=v.periodic)
-            changed[f"{r['category']}→{v.category}"] += 1
-    return changed
+            continue
+        store.set_disclosure_class(r["rcept_no"], category=v.category, rule=v.rule, correction=v.correction,
+                                   status=v.status, periodic=v.periodic)
+        changed[f"{r['category']}→{v.category}"] += 1
+        if r["code"] not in uni:
+            continue
+        old = store.alert_row(r["rcept_no"])
+        if old is not None and old["notified"]:
+            alerts["알림 나감 → 그대로"] += 1
+            continue
+        if v.category == "none":
+            if old is not None and store.delete_unnotified_alert(r["rcept_no"]):
+                alerts["none이 되어 지움"] += 1
+            continue
+        if svc is None:
+            ctx = DbContext(store, cfg, now.date())
+            svc = MaterialService(store, cfg, dart=None, news=None, ctx=ctx, alert=lambda *a: None, now=lambda: now)
+        reasons = set(old["reasons"]) if old else set()
+        ctx.seen[r["code"]] = ("status" in reasons, "visible" in reasons and "status" not in reasons)
+        imp, text = svc.evaluate(r, v, live=False)
+        if old is None:
+            store.save_alert(r["rcept_no"], r["code"], kind=imp.kind, important=imp.important, reasons=imp.reasons,
+                             comment=text, notified=False, muted=False)
+            alerts["새로 만듦"] += 1
+        elif store.replace_alert(r["rcept_no"], kind=imp.kind, important=imp.important, reasons=imp.reasons,
+                                 comment=text):
+            alerts["다시 만듦"] += 1
+    return changed, alerts
 
 
 def summary_lines(r: DisclosureJobResult, names: dict[str, str]) -> list[str]:

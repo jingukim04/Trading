@@ -241,6 +241,6 @@ async def test_job_disclosures_collects_purges_news_and_reclassifies(fake, store
     assert store.disclosures(day=DAY)[0]["seen_src"] == "night"
     assert "정기공시" in "\n".join(summary_lines(r, {"000001": "가"}))
     cfg = replace(c.cfg, material=replace(c.cfg.material, rules=(Rule("무상 호재", "good", ("무상증자결정",)),)))
-    changed = reclassify(store, cfg, since=DAY)
+    changed, _ = reclassify(store, cfg, since=DAY)
     assert changed["hold→good"] == 1
     assert {x["rcept_no"]: x["category"] for x in store.disclosures(day=DAY)}["20261210800001"] == "good"

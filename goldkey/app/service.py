@@ -150,10 +150,8 @@ class MarketService:
         return list(dict.fromkeys(codes))
 
     def material_context(self, code: str):
-        from goldkey.app.materials import StockContext
-        from goldkey.logic import golden_cross, highs
+        from goldkey.app.materials import StockContext, chart_state, theme_label
         from goldkey.logic.comment import Peer
-        from goldkey.logic.themes import key_name
 
         q = self.quotes.get(code)
         visible = code in set(self.visible_codes())
@@ -166,25 +164,10 @@ class MarketService:
             peers = tuple(Peer(m.quote.name, m.quote.change_rate, m.quote.value_krw)
                           for m in card.members if m.quote.code != code)
         else:
-            keys = resolve(code, self.stock_themes.get(code, []), self.theme_names, self.rules,
-                                 links=self.links, theme_source=self.cfg.leader.theme_source,
-                                 sector=self.sectors.get(code) or None, sector_cards=self.cfg.leader.sector_cards)[0]
-            theme = ", ".join(key_name(k, self.theme_names) for k in keys[:2]) or None
+            theme = theme_label(code, self.cfg, stock_themes=self.stock_themes, theme_names=self.theme_names,
+                                rules=self.rules, links=self.links, sectors=self.sectors)
         price = q.price if q else None
-        stats = self.store.chart_stats(code)
-        high_txt, gc = None, False
-        if stats is not None:
-            p = price or stats.prev_close
-            tb = self.cfg.three_beat
-            if p and stats.m2:
-                st = highs.evaluate(p, highs.M2(stats.m2, stats.m2_dt, stats.m2_days), self.store.ladder(code),
-                                    self._now().date(), tb.near_ratio, history_days=stats.hist_days,
-                                    min_history_days=tb.min_history_days, recent_break=stats.recent_break())
-                high_txt = st.label if st.passed else None
-            if p and stats.gc_sum_short is not None and stats.gc_sum_long is not None:
-                prep = golden_cross.CrossPrep(tb.gc_short, tb.gc_long, stats.gc_sum_short, stats.gc_sum_long,
-                                              bool(stats.gc_prev_below), stats.gc_recent_dt, stats.calc_dt)
-                gc = golden_cross.passes(prep, p)
+        high_txt, gc = chart_state(self.store, self.cfg, code, price, self._now().date())
         kd = self.kki.get(code)
         st_row = self.store.stock(code)
         return StockContext(name=(q.name if q else (st_row.name if st_row else code)), price=price,

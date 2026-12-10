@@ -40,7 +40,7 @@ class StockContext:
     visible: bool = False                   # 대장주 또는 주도 테마 구성
     top: bool = False                       # 거래대금 상위 30
     theme: str | None = None
-    theme_leading: bool = False
+    theme_leading: bool | None = False      # None = 모름(DbContext)
     is_leader: bool = False
     peers: tuple[cm.Peer, ...] = ()
     fin_fail: str | None = None
@@ -252,6 +252,68 @@ class MaterialService:
 
     def stop(self) -> None:
         self._stopping = True
+
+
+def chart_state(store: Store, cfg: Config, code: str, price: int | None, today: date) -> tuple[str | None, bool]:
+    """(장기 신고가 표시, 골든크로스) — chart_stats로. 가격이 없으면 전일 종가."""
+    from goldkey.logic import golden_cross, highs
+
+    stats = store.chart_stats(code)
+    if stats is None:
+        return None, False
+    p = price or stats.prev_close
+    tb = cfg.three_beat
+    high_txt, gc = None, False
+    if p and stats.m2:
+        st = highs.evaluate(p, highs.M2(stats.m2, stats.m2_dt, stats.m2_days), store.ladder(code), today,
+                            tb.near_ratio, history_days=stats.hist_days, min_history_days=tb.min_history_days,
+                            recent_break=stats.recent_break())
+        high_txt = st.label if st.passed else None
+    if p and stats.gc_sum_short is not None and stats.gc_sum_long is not None:
+        prep = golden_cross.CrossPrep(tb.gc_short, tb.gc_long, stats.gc_sum_short, stats.gc_sum_long,
+                                      bool(stats.gc_prev_below), stats.gc_recent_dt, stats.calc_dt)
+        gc = golden_cross.passes(prep, p)
+    return high_txt, gc
+
+
+def theme_label(code: str, cfg: Config, *, stock_themes, theme_names, rules, links, sectors) -> str | None:
+    """주도센터 카드 밖 종목의 테마 이름(내 테마 → 연결 → 키움 → 업종, 앞 2개)."""
+    from goldkey.logic.themes import key_name, resolve
+
+    keys = resolve(code, stock_themes.get(code, []), theme_names, rules, links=links,
+                   theme_source=cfg.leader.theme_source, sector=sectors.get(code) or None,
+                   sector_cards=cfg.leader.sector_cards)[0]
+    return ", ".join(key_name(k, theme_names) for k in keys[:2]) or None
+
+
+class DbContext:
+    """앱 없이(job disclosures --reclassify) DB만으로 만드는 종목 사정. 시세·주도센터는 없으므로 가격은 전일 종가,
+    오늘 등락·같은 테마 종목·주도 여부는 비우고, 보였는지(visible·top)는 부르는 쪽이 정한다(기존 alerts 이유)."""
+
+    def __init__(self, store: Store, cfg: Config, today: date) -> None:
+        from goldkey.logic.themes import MyThemeRule
+
+        self.store, self.cfg, self.today = store, cfg, today
+        self.stock_themes, self.theme_names = store.stock_themes(), store.theme_names()
+        self.rules = [MyThemeRule(r["code"], r["theme_name"], r["action"]) for r in store.my_themes()]
+        self.links, self.sectors = store.theme_links(), store.stock_sectors()
+        self.kki, self.fin_fail = store.kki_map(), store.finance_fail_texts()
+        self.seen: dict[str, tuple[bool, bool]] = {}          # code → (visible, top)
+
+    def visible_codes(self) -> list[str]:
+        return []
+
+    def material_context(self, code: str) -> StockContext:
+        visible, top = self.seen.get(code, (False, False))
+        st = self.store.stock(code)
+        high_txt, gc = chart_state(self.store, self.cfg, code, None, self.today)
+        kd = self.kki.get(code)
+        return StockContext(name=st.name if st else code, visible=visible, top=top,
+                            theme=theme_label(code, self.cfg, stock_themes=self.stock_themes,
+                                              theme_names=self.theme_names, rules=self.rules, links=self.links,
+                                              sectors=self.sectors),
+                            theme_leading=None, fin_fail=self.fin_fail.get(code), kki=f"{kd:%Y-%m-%d}" if kd else None,
+                            high=high_txt, golden_cross=gc)
 
 
 def size_facts(kind: str, d: dict, mcap: int | None) -> mt.SizeFacts:

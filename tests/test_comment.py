@@ -51,3 +51,8 @@ def test_past_reaction_line():
 def test_krw_format():
     assert cm.krw(1.23e12) == "1.23조" and cm.krw(7e11) == "7,000억" and cm.krw(6077007638) == "60.8억"
     assert cm.krw(None) is None and cm.krw(50_000_000) == "5,000만원"
+
+
+def test_unknown_leading_keeps_theme_line():
+    f = cm.CommentFacts(theme="비료", theme_leading=None)
+    assert cm.build(f, T)[0] == "테마 비료 · 같은 테마 없음"

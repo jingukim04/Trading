@@ -50,7 +50,7 @@ class CommentFacts:
     detail: Mapping = field(default_factory=dict)
     mcap: int | None = None                    # 시가총액(원)
     theme: str | None = None                   # 내 테마 우선
-    theme_leading: bool = False
+    theme_leading: bool | None = False      # None = 모름(앱 없이 DB로 만든 코멘트)
     is_leader: bool = False
     peers: tuple[Peer, ...] = ()               # 같은 테마 다른 종목(등락 큰 순)
     fin_fail: str | None = None                # 재무 탈락 사유(없으면 None)
@@ -102,7 +102,7 @@ def theme_line(f: CommentFacts, templates: Mapping[str, str]) -> str | None:
         return None
     peers = ", ".join(f"{p.name} {pct_text(p.change_rate, True) or '-'}" + (f"({krw(p.value_krw)})" if p.value_krw else "")
                       for p in f.peers[:3]) or "없음"
-    return _fill(templates["theme"], {"theme": f.theme, "leading": " (주도)" if f.theme_leading else " (주도 아님)",
+    return _fill(templates["theme"], {"theme": f.theme, "leading": {True: " (주도)", False: " (주도 아님)"}.get(f.theme_leading, " "),
                                       "leader": " · 이 종목이 대장" if f.is_leader else " ", "peers": peers})
 
 
