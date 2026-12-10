@@ -447,3 +447,30 @@ def load_dart_key(env_path: Path | None = None) -> DartKey:
         raise ConfigError(".env에 값이 없습니다: DART_API_KEY")
     register_secret(key)
     return DartKey(key)
+
+
+class NaverKey:
+    """네이버 검색 키(NAVER Cloud API HUB 또는 개발자센터 Client ID·Secret). 값은 repr·str에 나오지 않는다."""
+
+    __slots__ = ("client_id", "client_secret")
+
+    def __init__(self, client_id: str, client_secret: str) -> None:
+        self.client_id = client_id
+        self.client_secret = client_secret
+
+    def __repr__(self) -> str:
+        return "NaverKey(***)"
+
+    __str__ = __repr__
+
+
+def load_naver_key(env_path: Path | None = None) -> NaverKey | None:
+    """.env의 NAVER_CLIENT_ID·NAVER_CLIENT_SECRET. 하나라도 비어 있으면 None(뉴스 기능 꺼짐, 앱은 정상)."""
+    load_dotenv(env_path or ENV_PATH, override=False)
+    cid = os.getenv("NAVER_CLIENT_ID", "").strip()
+    sec = os.getenv("NAVER_CLIENT_SECRET", "").strip()
+    if not cid or not sec:
+        return None
+    register_secret(cid)
+    register_secret(sec)
+    return NaverKey(cid, sec)
