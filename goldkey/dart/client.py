@@ -89,6 +89,12 @@ class DartClient:
     # ----- 공개 -----
     async def get(self, api: str, params: dict[str, str]) -> list[dict[str, Any]]:
         """JSON API(예: 'fnlttMultiAcnt.json')를 부르고 list를 돌려준다. 013이면 []."""
+        data = await self.get_json(api, params)
+        rows = data.get("list") or []
+        return [r for r in rows if isinstance(r, dict)]
+
+    async def get_json(self, api: str, params: dict[str, str]) -> dict[str, Any]:
+        """JSON 응답 전체(list.json의 total_count·total_page 등). 013이면 {'status': '013', 'list': []}."""
         resp = await self._send(api, params)
         try:
             data = resp.json()
@@ -97,15 +103,14 @@ class DartClient:
         status = str(data.get("status", ""))
         msg = str(data.get("message", "")).strip()
         if status == NO_DATA:
-            return []
+            return {"status": NO_DATA, "list": [], "total_count": 0, "total_page": 0}
         if status != OK:
             self._raise_status(api, status, msg)
-        rows = data.get("list") or []
-        return [r for r in rows if isinstance(r, dict)]
+        return data
 
-    async def get_bytes(self, api: str) -> bytes:
-        """파일 API(corpCode.xml → ZIP). 오류면 DART가 XML/JSON 메시지를 주므로 status를 읽어 예외."""
-        resp = await self._send(api, {})
+    async def get_bytes(self, api: str, params: dict[str, str] | None = None) -> bytes:
+        """파일 API(corpCode.xml·document.xml → ZIP). 오류면 DART가 XML/JSON 메시지를 주므로 status를 읽어 예외."""
+        resp = await self._send(api, params or {})
         body = resp.content
         if body[:2] == b"PK":
             return body
